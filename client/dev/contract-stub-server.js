@@ -184,6 +184,11 @@ const server = http.createServer(async (req, res) => {
       const ack = handleIncomingMessage(me, frame.payload, null);
       return json(res, ack.type === 'nack' ? 403 : 200, ack.type === 'nack' ? { error: ack.error } : ack);
     }
+    if (url.pathname === '/api/signal' && req.method === 'POST') {
+      const { to, data } = await readBody(req);
+      pushTo([to], { type: 'signal', from: me.id, data });
+      return json(res, 200, { ok: true });
+    }
     if (url.pathname === '/api/receipt' && req.method === 'POST') {
       const ok = handleReceipt(me, await readBody(req));
       return ok ? json(res, 200, { ok: true }) : json(res, 403, { error: 'Bad receipt' });
@@ -214,6 +219,7 @@ wss.on('connection', (socket, req) => {
     try { frame = JSON.parse(raw); } catch { return send({ type: 'error', message: 'Bad JSON' }); }
     if (frame.type === 'message') send(handleIncomingMessage(me, frame.payload, send));
     else if (frame.type === 'receipt') handleReceipt(me, frame);
+    else if (frame.type === 'signal') pushTo([frame.to], { type: 'signal', from: me.id, data: frame.data });
   });
   socket.on('close', remove); // one phone leaving does not affect the others
 });

@@ -39,6 +39,7 @@ export class MockTransport extends BaseTransport {
         if (this.status !== 'online') return; // offline → this push is lost
         if (frame.type === 'message' && !this.isMember(frame.payload.conversationId)) return;
         if (frame.type === 'receipt' && !this.isMember(frame.conversationId)) return;
+        if (frame.type === 'signal' && frame.to !== this.token) return;
         if (frame.type === 'conversation' && !frame.payload.members.includes(this.token)) return;
         this.receive(frame);
       });
@@ -81,6 +82,13 @@ export class MockTransport extends BaseTransport {
         }
       }, 20)
     );
+  }
+
+  /** P2P signaling between tabs (the real WebRTC link then connects the two tabs directly). */
+  sendSignal(frame) {
+    if (this.status !== 'online') return Promise.reject(new Error('Not connected'));
+    mockBackend.signal(this.token, frame);
+    return Promise.resolve();
   }
 
   /**

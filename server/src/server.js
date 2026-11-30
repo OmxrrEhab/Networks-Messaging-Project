@@ -91,6 +91,20 @@ function handleReceipt(user, { conversationId, messageIds, status } = {}) {
   }
 }
 
+/**
+ * P2P signaling: pass an offer / answer / ICE candidate to ONE other user.
+ * The server only introduces the two phones; their chat then goes directly
+ * between them (WebRTC data channel) and never comes through here.
+ * Only allowed between people who share a chat.
+ */
+function relaySignal(user, { to, data } = {}) {
+  if (typeof to !== 'string' || !data || typeof data !== 'object') throw new db.ClientError(400, 'Bad signal');
+  if (!db.contactsOf(user.id).includes(to) || to === user.id) throw new db.ClientError(403, 'Not your contact');
+  if (JSON.stringify(data).length > 16 * 1024) throw new db.ClientError(413, 'Signal too big');
+  pushTo([to], { type: 'signal', from: user.id, data });
+  stats.signals++;
+}
+
 /* =========================================================
    HTTP
    ========================================================= */
@@ -176,6 +190,9 @@ async function api(req, res, url, me) {
     }
     case 'POST /api/receipt':
       handleReceipt(me, await readBody(req));
+      return json(res, 200, { ok: true });
+    case 'POST /api/signal':
+      relaySignal(me, await readBody(req));
       return json(res, 200, { ok: true });
     case 'GET /api/stats':
       return json(res, 200, statsSnapshot());
@@ -279,6 +296,7 @@ wss.on('connection', (socket, req) => {
     try {
       if (frame.type === 'message') send(handleMessage(me, frame.payload, send));
       else if (frame.type === 'receipt') handleReceipt(me, frame);
+      else if (frame.type === 'signal') relaySignal(me, frame);
       else send({ type: 'error', message: `Unknown frame type: ${frame.type}` });
     } catch (err) {
       if (err instanceof db.ClientError) return send({ type: 'error', message: err.message });
@@ -304,13 +322,14 @@ setInterval(() => {
    Small server statistics (GET /api/stats)
    ========================================================= */
 
-const stats = { startedAt: Date.now(), messages: 0, httpRequests: 0 };
+const stats = { startedAt: Date.now(), messages: 0, httpRequests: 0, signals: 0 };
 function statsSnapshot() {
   return {
     uptimeSec: Math.round((Date.now() - stats.startedAt) / 1000),
     onlineUsers: connections.size,
     openConnections: [...connections.values()].reduce((n, s) => n + s.size, 0),
     messagesSinceStart: stats.messages,
+    p2pSignalsRelayed: stats.signals,
     httpRequests: stats.httpRequests,
   };
 }

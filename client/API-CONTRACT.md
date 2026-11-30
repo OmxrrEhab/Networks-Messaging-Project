@@ -39,6 +39,8 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
 | server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
 | server → phones | `{ "type": "user", "payload": user }` (someone new registered) |
+| phone → server | `{ "type": "signal", "to": "<userId>", "data": {...} }` (P2P introduction, see below) |
+| server → phone | `{ "type": "signal", "from": "<userId>", "data": {...} }` (only to `to`, only if they share a chat) |
 | server → phones | `{ "type": "presence", "userId": "...", "online": true \| false, "lastSeen": 1764500000000 \| null }` |
 | phone → server | `{ "type": "receipt", "status": "delivered" \| "read", "conversationId": "...", "messageIds": ["..."] }` (no ack) |
 | server → members | `{ "type": "receipt", "status": "...", "conversationId": "...", "messageIds": ["..."], "userId": "<who got/saw them>" }` |
@@ -50,6 +52,9 @@ Rules for the server:
 - Presence ("last seen"): a user is **online** while they have at least one open WebSocket or SSE connection.
   When their first connection opens → push `presence` with `online: true`. When their last one closes →
   save `lastSeen = now` and push `online: false`. Push it to everyone who shares a chat with them.
+- P2P (additional feature): `signal` frames are relayed untouched to the user in `to`. They carry the WebRTC
+  offer / answer / ICE candidates. After that the two phones talk directly; P2P messages never reach the server.
+  SSE phones send them with `POST /api/signal`.
 - Receipts (WhatsApp ticks): add the user to the message's `deliveredTo` (and `readBy` if `"read"`; read implies delivered),
   ignore the sender's own messages and non-members, set `receiptTime` from the **same increasing clock** as `serverTime`,
   then push the receipt frame to all members of the chat. Only push the `messageIds` that actually changed.

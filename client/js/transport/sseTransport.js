@@ -82,14 +82,23 @@ export class SseTransport extends BaseTransport {
   }
 
   /** POST /api/receipt — "I got / I saw these messages". */
-  async sendReceipt(frame) {
+  sendReceipt(frame) {
+    return this.post('/receipt', frame);
+  }
+
+  /** POST /api/signal — P2P signaling (offer / answer / candidates), relayed by the server. */
+  sendSignal(frame) {
+    return this.post('/signal', frame);
+  }
+
+  async post(path, frame) {
     if (this.status !== 'online') throw new Error('Not connected');
-    const res = await fetch(`${CONFIG.API_BASE}/receipt`, {
+    const res = await fetch(`${CONFIG.API_BASE}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` },
       body: JSON.stringify(frame),
     });
-    if (!res.ok) throw new Error(`Receipt failed (${res.status})`);
+    if (!res.ok) throw new Error(`${path} failed (${res.status})`);
   }
 
   disconnect() {

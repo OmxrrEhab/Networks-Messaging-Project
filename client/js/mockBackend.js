@@ -253,6 +253,11 @@ export const mockBackend = {
     return { type: 'ack', messageId: stored.messageId, serverTime };
   },
 
+  /** P2P signaling: pass { to, data } on to the other user's tabs. */
+  signal(fromUserId, { to, data }) {
+    broadcast({ type: 'signal', from: fromUserId, to, data });
+  },
+
   /** Listen to "pushes" from other tabs. Returns a function to stop listening. */
   subscribe(callback) {
     if (!channel) return () => {};

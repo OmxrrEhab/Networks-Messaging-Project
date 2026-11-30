@@ -14,6 +14,7 @@ import { getProtocol, switchProtocol, simulateDrop } from '../messaging.js';
 import { metrics } from '../metrics.js';
 import { mockBackend } from '../mockBackend.js';
 import { getTheme, setTheme } from '../theme.js';
+import * as p2p from '../p2p.js';
 
 export function createSettingsView({ onBack, onLogout }) {
   const profile = h('div', { class: 'profile' });
@@ -23,6 +24,16 @@ export function createSettingsView({ onBack, onLogout }) {
     Object.entries(PROTOCOLS).map(([value, label]) => h('option', { value }, label))
   );
   const statsTable = h('table', { class: 'stats' });
+  const p2pToggle = h('input', {
+    type: 'checkbox',
+    role: 'switch',
+    'aria-label': 'Peer-to-peer',
+    disabled: !p2p.isSupported(),
+    onchange: (e) => {
+      p2p.setEnabled(e.target.checked);
+      toast(e.target.checked ? '⚡ P2P on — open a private chat with someone who also has it on' : 'P2P off — everything goes through the server');
+    },
+  });
   const darkToggle = h('input', {
     type: 'checkbox',
     role: 'switch',
@@ -53,6 +64,14 @@ export function createSettingsView({ onBack, onLogout }) {
             h('p', { class: 'muted', style: 'margin:2px 0 0' }, 'Midnight when on, Ocean calm when off')),
           h('span', { class: 'switch' }, darkToggle, h('span', { class: 'track' })))),
       h('div', { class: 'card' },
+        h('label', { class: 'switch-row' },
+          h('div', {},
+            h('h3', {}, '⚡ Peer-to-peer (private chats)'),
+            h('p', { class: 'muted', style: 'margin:2px 0 0' },
+              'Messages go straight to the other phone over WebRTC, not through the server. ',
+              'Both phones must turn this on. Direct messages are kept only on the two phones.')),
+          h('span', { class: 'switch' }, p2pToggle, h('span', { class: 'track' })))),
+      h('div', { class: 'card' },
         h('h3', {}, 'Messaging protocol'),
         h('p', { class: 'muted' }, 'Both work with the same server. Switch to compare them.'),
         protocolSelect),
@@ -82,6 +101,7 @@ export function createSettingsView({ onBack, onLogout }) {
     }
     protocolSelect.value = getProtocol();
     darkToggle.checked = getTheme() === 'dark';
+    p2pToggle.checked = p2p.isEnabled();
 
     const rows = metrics.table();
     const fmt = (n) => (n < 1 ? n.toFixed(3) : n.toFixed(1));

@@ -96,6 +96,15 @@ export function createChatView({ onBack }) {
       isGroup ? h('button', { class: 'icon-btn', 'aria-label': 'Group info', onclick: () => openGroupInfo(conv) }, 'ℹ️') : null
     );
 
+    // ⚡ chip while a direct link to the other person is up (or coming up)
+    const link = other ? state.p2p.get(other.id) : null;
+    if (link) {
+      header.querySelector('.subtitle').append(' ', h('span', {
+        class: `p2p-chip ${link}`,
+        title: link === 'open' ? 'Messages go directly to their phone (peer-to-peer)' : 'Opening a direct link…',
+      }, link === 'open' ? '⚡ P2P' : '⚡ connecting…'));
+    }
+
     lockHint.textContent = locked ? '🔒 Messages you send here are end-to-end encrypted' : '';
     lockHint.hidden = !locked;
   }
@@ -130,6 +139,7 @@ export function createChatView({ onBack }) {
         h(
           'div',
           { class: 'meta' },
+          msg.via === 'p2p' && msg.serverTime == null ? h('span', { title: 'Sent peer-to-peer (not through the server)' }, '⚡') : null,
           msg.encrypted ? h('span', { title: 'End-to-end encrypted' }, '🔒') : null,
           h('span', {}, clockTime(msg.sentAt)),
           mine ? tick(deliveryStatus(msg)) : null

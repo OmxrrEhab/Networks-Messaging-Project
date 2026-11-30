@@ -13,6 +13,7 @@
  *   disconnect()           close it for good (e.g. on logout)
  *   send(frame) → Promise  resolves with the server's ack ({type:'ack', messageId, serverTime})
  *   sendReceipt(frame) → Promise  tell the server "delivered" / "read" (no ack needed)
+ *   sendSignal(frame)  → Promise  P2P signaling, relayed by the server to frame.to
  *   onFrame(frame)         we set this; called for every frame the server pushes
  *   onStatus(status)       we set this; status is 'connecting' | 'online' | 'offline'
  *   label                  human name shown in the status bar

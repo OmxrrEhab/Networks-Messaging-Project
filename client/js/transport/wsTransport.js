@@ -86,6 +86,11 @@ export class WebSocketTransport extends BaseTransport {
     return ackPromise;
   }
 
+  /** P2P signaling (offer / answer / candidates), relayed by the server. */
+  sendSignal(frame) {
+    return this.sendReceipt(frame);
+  }
+
   /** Receipts need no ack: if they get lost, the phone sends them again later. */
   sendReceipt(frame) {
     if (this.status !== 'online' || this.socket.readyState !== WebSocket.OPEN) {

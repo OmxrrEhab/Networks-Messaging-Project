@@ -22,6 +22,7 @@ export const state = {
   connection: { status: 'offline', label: '' },
   outboxCount: 0,                 // messages waiting to be sent
   lastServerTime: 0,              // newest serverTime we have seen (for "what did I miss?")
+  p2p: new Map(),                 // userId → 'connecting' | 'open'  (direct WebRTC link)
 };
 
 export function subscribe(fn) {
@@ -169,12 +170,17 @@ export function messagesOf(conversationId) {
   return [...box.values()].sort(byServerOrder);
 }
 
-/** Acked messages in server order; not-yet-acked ones (no serverTime) go last. */
+/**
+ * Acked messages in server order; not-yet-acked ones (no serverTime) go last.
+ * Peer-to-peer messages never touch the server, so they use the time they
+ * were sent instead (phones on the same LAN have close-enough clocks).
+ */
+const orderTime = (m) => m.serverTime ?? (m.via === 'p2p' && m.status !== 'pending' ? m.sentAt : null);
 function byServerOrder(a, b) {
-  const aHas = a.serverTime != null;
-  const bHas = b.serverTime != null;
-  if (aHas && bHas) return a.serverTime - b.serverTime;
-  if (aHas !== bHas) return aHas ? -1 : 1;
+  const aTime = orderTime(a);
+  const bTime = orderTime(b);
+  if (aTime != null && bTime != null) return aTime - bTime;
+  if ((aTime != null) !== (bTime != null)) return aTime != null ? -1 : 1;
   return a.sentAt - b.sentAt;
 }
 
@@ -188,6 +194,12 @@ export function lastMessageOf(conversationId) {
 export function openConversation(conversationId) {
   state.activeConversationId = conversationId;
   if (conversationId) state.unread.delete(conversationId);
+  notify();
+}
+
+export function setP2pState(userId, p2pState) {
+  if (p2pState) state.p2p.set(userId, p2pState);
+  else state.p2p.delete(userId);
   notify();
 }
 
@@ -207,6 +219,7 @@ export function clearAll() {
   state.conversations.clear();
   state.messages.clear();
   state.unread.clear();
+  state.p2p.clear();
   state.activeConversationId = null;
   state.lastServerTime = 0;
   state.outboxCount = 0;

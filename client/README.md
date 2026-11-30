@@ -107,6 +107,17 @@ The server only stores base64 gibberish. Wrong/missing secret → "🔒 Encrypte
 We use TweetNaCl because the browser's `crypto.subtle` only works on `https://` or `localhost`,
 and our phones use `http://192.168.x.x`.
 
+**Peer-to-peer (additional feature)**, in `js/p2p.js`: Settings → ⚡ Peer-to-peer, on BOTH phones.
+Open a private chat and the two phones open a **WebRTC data channel** to each other. The server only
+relays the introduction (offer / answer / ICE candidates as `signal` frames). After that, messages go
+phone → phone (SCTP over DTLS over UDP, reliable and ordered) and the server never sees them.
+The header shows **⚡ P2P** and direct messages get a ⚡ next to their time. The other phone's ack
+turns the ticks grey ✓✓ immediately, and read receipts go back over the same link. If the link is down,
+the message falls back to the server with the same `messageId`, so it is never lost or duplicated.
+Direct messages are kept only on the two phones (localStorage), not in the server database.
+RTT is recorded as protocol `p2p`, so Settings → Performance compares P2P with WebSocket and SSE.
+LAN only (no STUN/TURN). It works between two tabs in mock mode too.
+
 **Metrics** (Settings): RTT from Send → ack, grouped by protocol / private-vs-group /
 encrypted-vs-plain, plus encrypt/decrypt time. "Download CSV" for graphs in the report.
 
