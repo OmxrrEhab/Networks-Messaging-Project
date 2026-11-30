@@ -20,6 +20,9 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | `nonce` | string \| null | sender phone | base64, 24 bytes. Needed to unlock. `null` if not encrypted |
 | `sentAt` | number (ms) | sender phone | Phone clock when Send was pressed (only for showing the time) |
 | `serverTime` | number (ms) | **server** | When the server stored it. **Strictly increasing.** Used for order and for "what did I miss?" |
+| `deliveredTo` | [userId] | **server** (from receipts) | Members (not the sender) whose phone received it → grey ✓✓ |
+| `readBy` | [userId] | **server** (from receipts) | Members (not the sender) who opened the chat and saw it → blue ✓✓ |
+| `receiptTime` | number (ms) | **server** | Last time `deliveredTo`/`readBy` changed. Same clock as `serverTime` |
 
 > The server never needs to read `text`. With encryption ON it can't — that is the point.
 
@@ -35,11 +38,17 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | server → members | `{ "type": "message", "payload": { ...full stored message } }` |
 | server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
 | server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
+| phone → server | `{ "type": "receipt", "status": "delivered" \| "read", "conversationId": "...", "messageIds": ["..."] }` (no ack) |
+| server → members | `{ "type": "receipt", "status": "...", "conversationId": "...", "messageIds": ["..."], "userId": "<who got/saw them>" }` |
 
 Rules for the server:
 - Store first, **then** ack, then push to the other members' connections.
 - If `messageId` already exists: **don't store again**, just ack again with the old `serverTime`.
 - Push to **all** connections of each member except the sender's own connection (a user may have 2 devices).
+- Receipts (WhatsApp ticks): add the user to the message's `deliveredTo` (and `readBy` if `"read"`; read implies delivered),
+  ignore the sender's own messages and non-members, set `receiptTime` from the **same increasing clock** as `serverTime`,
+  then push the receipt frame to all members of the chat. Only push the `messageIds` that actually changed.
+- The phone shows: ✓ = stored on server · grey ✓✓ = in `deliveredTo` of **every** other member · blue ✓✓ = in `readBy` of every other member.
 
 ### Protocol 1 — WebSocket
 - Connect: `ws://<laptop-ip>:3000/ws?token=<token>`
@@ -48,6 +57,7 @@ Rules for the server:
 ### Protocol 2 — HTTP POST + Server-Sent Events
 - Receive: `GET /sse?token=<token>` → `Content-Type: text/event-stream`, each frame written as `data: {json}\n\n`
   (send a `: ping\n\n` comment every ~15 s so the connection doesn't time out)
+- Receipts: `POST /api/receipt` with the `{type:"receipt", ...}` frame as the body → `200 { ok: true }`
 - Send: `POST /api/send` with the `{type:"message", payload}` frame as the body
   - `200` → body is the ack frame
   - `4xx` → `{ "error": "..." }` (refused, phone won't retry; except `401`)
@@ -70,7 +80,7 @@ Errors: any non-2xx status with body `{ "error": "human readable message" }`.
 | `POST /api/conversations/private` | `{ userId }` | `conversation` (returns the existing one if it already exists) |
 | `POST /api/groups` | `{ name, memberIds: [] }` | `conversation` (creator is added automatically) |
 | `GET /api/conversations/:id/messages` | – | `[message]` history of one chat |
-| `GET /api/messages/missed?since=<serverTime>` | – | `[message]` in all my chats with `serverTime > since` |
+| `GET /api/messages/missed?since=<serverTime>` | – | `[message]` in all my chats with `serverTime > since` **or** `receiptTime > since` (so ticks catch up after a reconnect) |
 
 `user = { id, username, displayName }` (never the password)
 `conversation = { id, type: "private" | "group", name, members: [userId], createdAt }`

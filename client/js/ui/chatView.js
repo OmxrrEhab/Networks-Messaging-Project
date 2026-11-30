@@ -10,14 +10,11 @@
  * but the text box is created once, so what you are typing is never lost.
  */
 
-import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast } from './dom.js';
-import { state, conversationTitle, userName, messagesOf, addMessage, notify } from '../store.js';
+import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, tick } from './dom.js';
+import { state, conversationTitle, userName, messagesOf, addMessage, notify, deliveryStatus } from '../store.js';
 import { api } from '../api.js';
 import { e2e } from '../e2e.js';
 import { sendText } from '../messaging.js';
-
-const STATUS_ICON = { pending: '🕓', sent: '✓', failed: '⚠️' };
-const STATUS_TITLE = { pending: 'Waiting to send', sent: 'Received by server', failed: 'Not sent' };
 
 export function createChatView({ onBack }) {
   let conversationId = null;
@@ -131,7 +128,7 @@ export function createChatView({ onBack }) {
           { class: 'meta' },
           msg.encrypted ? h('span', { title: 'End-to-end encrypted' }, '🔒') : null,
           h('span', {}, clockTime(msg.sentAt)),
-          mine ? h('span', { class: `tick ${msg.status}`, title: STATUS_TITLE[msg.status] }, STATUS_ICON[msg.status] || '') : null
+          mine ? tick(deliveryStatus(msg)) : null
         )
       )
     );

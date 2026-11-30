@@ -34,6 +34,7 @@ export class MockTransport extends BaseTransport {
       this.unsubscribe = mockBackend.subscribe((frame) => {
         if (this.status !== 'online') return; // offline → this push is lost
         if (frame.type === 'message' && !this.isMember(frame.payload.conversationId)) return;
+        if (frame.type === 'receipt' && !this.isMember(frame.conversationId)) return;
         if (frame.type === 'conversation' && !frame.payload.members.includes(this.token)) return;
         this.receive(frame);
       });
@@ -60,6 +61,20 @@ export class MockTransport extends BaseTransport {
           reject(permanentError(err.message)); // the fake server said NO
         }
       }, delay)
+    );
+  }
+
+  sendReceipt(frame) {
+    if (this.status !== 'online') return Promise.reject(new Error('Not connected'));
+    return new Promise((resolve, reject) =>
+      setTimeout(() => {
+        try {
+          mockBackend.storeReceipt(this.token, frame);
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      }, 20)
     );
   }
 

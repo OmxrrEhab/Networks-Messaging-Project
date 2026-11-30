@@ -85,7 +85,13 @@ export function addMessage(msg, { fromOthers = false } = {}) {
   if (!state.messages.has(msg.conversationId)) state.messages.set(msg.conversationId, new Map());
   const box = state.messages.get(msg.conversationId);
   const existing = box.get(msg.messageId);
-  box.set(msg.messageId, { ...existing, ...msg });
+  box.set(msg.messageId, {
+    ...existing,
+    ...msg,
+    // Receipts only ever grow: an older copy of the message must not erase them.
+    deliveredTo: union(existing?.deliveredTo, msg.deliveredTo),
+    readBy: union(existing?.readBy, msg.readBy),
+  });
 
   if (msg.serverTime && msg.serverTime > state.lastServerTime) state.lastServerTime = msg.serverTime;
 
@@ -95,6 +101,49 @@ export function addMessage(msg, { fromOthers = false } = {}) {
   }
   notify();
   return isNew;
+}
+
+const union = (a = [], b = []) => [...new Set([...a, ...b])];
+
+/**
+ * A receipt from the server: `userId` got (delivered) or opened (read)
+ * these messages. Read always implies delivered.
+ */
+export function applyReceipt({ conversationId, messageIds = [], userId, status }) {
+  const box = state.messages.get(conversationId);
+  if (!box) return;
+  let changed = false;
+  for (const id of messageIds) {
+    const msg = box.get(id);
+    if (!msg) continue;
+    const deliveredTo = union(msg.deliveredTo, [userId]);
+    const readBy = status === 'read' ? union(msg.readBy, [userId]) : msg.readBy || [];
+    if (deliveredTo.length !== (msg.deliveredTo || []).length || readBy.length !== (msg.readBy || []).length) {
+      box.set(id, { ...msg, deliveredTo, readBy });
+      changed = true;
+    }
+  }
+  if (changed) notify();
+}
+
+/**
+ * What the ticks on MY message should show (like WhatsApp):
+ *   pending   🕓  still in the outbox
+ *   failed    ⚠️  the server refused it
+ *   sent      ✓   the server stored it
+ *   delivered ✓✓  reached the phone of EVERY other member
+ *   read      ✓✓ (blue)  EVERY other member opened the chat and saw it
+ */
+export function deliveryStatus(msg) {
+  if (msg.status === 'pending' || msg.status === 'failed') return msg.status;
+  const conv = state.conversations.get(msg.conversationId);
+  const others = conv ? conv.members.filter((id) => id !== msg.senderId) : [];
+  if (others.length === 0) return 'sent';
+  const readBy = msg.readBy || [];
+  const deliveredTo = msg.deliveredTo || [];
+  if (others.every((id) => readBy.includes(id))) return 'read';
+  if (others.every((id) => deliveredTo.includes(id) || readBy.includes(id))) return 'delivered';
+  return 'sent';
 }
 
 /** Messages of one chat, oldest first (server order when we know it). */

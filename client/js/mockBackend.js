@@ -163,7 +163,36 @@ export const mockBackend = {
   getMissed(userId, since = 0) {
     const db = load();
     const mine = new Set(db.conversations.filter((c) => c.members.includes(userId)).map((c) => c.id));
-    return db.messages.filter((m) => mine.has(m.conversationId) && m.serverTime > since);
+    // New messages, AND old messages whose ticks changed while we were away.
+    return db.messages.filter((m) => mine.has(m.conversationId) && (m.serverTime > since || (m.receiptTime || 0) > since));
+  },
+
+  /**
+   * A phone says "I got (delivered) / I saw (read) these messages".
+   * Saved on each message, then pushed to the chat so the sender's ticks change.
+   */
+  storeReceipt(userId, { conversationId, messageIds = [], status }) {
+    if (status !== 'delivered' && status !== 'read') fail('Bad receipt status');
+    const db = load();
+    const conv = db.conversations.find((c) => c.id === conversationId);
+    if (!conv || !conv.members.includes(userId)) fail('Not a member of this chat');
+
+    const time = nextServerTime(db);
+    const changed = [];
+    for (const m of db.messages) {
+      if (m.conversationId !== conversationId || !messageIds.includes(m.messageId) || m.senderId === userId) continue;
+      const deliveredTo = new Set(m.deliveredTo || []).add(userId);
+      const readBy = new Set(m.readBy || []);
+      if (status === 'read') readBy.add(userId);
+      if (deliveredTo.size === (m.deliveredTo || []).length && readBy.size === (m.readBy || []).length) continue;
+      m.deliveredTo = [...deliveredTo];
+      m.readBy = [...readBy];
+      m.receiptTime = time;
+      changed.push(m.messageId);
+    }
+    if (changed.length === 0) return;
+    save(db);
+    broadcast({ type: 'receipt', status, conversationId, messageIds: changed, userId });
   },
 
   /**
@@ -179,10 +208,9 @@ export const mockBackend = {
     const already = db.messages.find((m) => m.messageId === message.messageId);
     if (already) return { type: 'ack', messageId: already.messageId, serverTime: already.serverTime, duplicate: true };
 
-    const serverTime = Math.max(Date.now(), db.lastServerTime + 1);
-    const stored = { ...message, senderId: userId, serverTime };
+    const serverTime = nextServerTime(db);
+    const stored = { ...message, senderId: userId, serverTime, deliveredTo: [], readBy: [] };
     db.messages.push(stored);
-    db.lastServerTime = serverTime;
     save(db);
     broadcast({ type: 'message', payload: stored });
     return { type: 'ack', messageId: stored.messageId, serverTime };
@@ -202,6 +230,12 @@ export const mockBackend = {
     load();
   },
 };
+
+/** One clock for messages AND receipts, always increasing (so "missed?since=" catches both). */
+function nextServerTime(db) {
+  db.lastServerTime = Math.max(Date.now(), db.lastServerTime + 1);
+  return db.lastServerTime;
+}
 
 function broadcast(frame) {
   channel?.postMessage(frame);

@@ -49,11 +49,35 @@ function handleIncomingMessage(user, payload, senderSend) {
   if (!conv || !conv.members.includes(user.id)) return { type: 'nack', messageId: payload?.messageId, error: 'Not a member' };
   const existing = messages.find((m) => m.messageId === payload.messageId);
   if (existing) return { type: 'ack', messageId: existing.messageId, serverTime: existing.serverTime, duplicate: true };
-  lastServerTime = Math.max(Date.now(), lastServerTime + 1);
-  const stored = { ...payload, senderId: user.id, senderName: user.displayName, serverTime: lastServerTime };
+  const stored = { ...payload, senderId: user.id, senderName: user.displayName, serverTime: nextServerTime(), deliveredTo: [], readBy: [] };
   messages.push(stored);
   pushTo(conv.members, { type: 'message', payload: stored }, senderSend);
   return { type: 'ack', messageId: stored.messageId, serverTime: stored.serverTime };
+}
+
+/** One increasing clock for messages AND receipts (so "missed?since=" catches both). */
+function nextServerTime() {
+  lastServerTime = Math.max(Date.now(), lastServerTime + 1);
+  return lastServerTime;
+}
+
+/** Shared by BOTH protocols: "user got (delivered) / saw (read) these messages". */
+function handleReceipt(user, { conversationId, messageIds = [], status } = {}) {
+  const conv = conversations.find((c) => c.id === conversationId);
+  if (!conv || !conv.members.includes(user.id) || !['delivered', 'read'].includes(status)) return false;
+  const time = nextServerTime();
+  const changed = [];
+  for (const m of messages) {
+    if (m.conversationId !== conversationId || !messageIds.includes(m.messageId) || m.senderId === user.id) continue;
+    const before = m.deliveredTo.length + m.readBy.length;
+    if (!m.deliveredTo.includes(user.id)) m.deliveredTo.push(user.id);
+    if (status === 'read' && !m.readBy.includes(user.id)) m.readBy.push(user.id);
+    if (m.deliveredTo.length + m.readBy.length === before) continue;
+    m.receiptTime = time;
+    changed.push(m.messageId);
+  }
+  if (changed.length) pushTo(conv.members, { type: 'receipt', status, conversationId, messageIds: changed, userId: user.id });
+  return true;
 }
 
 /* ---------- HTTP ---------- */
@@ -108,7 +132,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/messages/missed') {
       const since = Number(url.searchParams.get('since') || 0);
       const ids = new Set(mine.map((c) => c.id));
-      return json(res, 200, messages.filter((m) => ids.has(m.conversationId) && m.serverTime > since));
+      // new messages + old ones whose receipts changed after `since`
+      return json(res, 200, messages.filter((m) => ids.has(m.conversationId) && (m.serverTime > since || (m.receiptTime || 0) > since)));
     }
     const hist = url.pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/);
     if (hist) {
@@ -138,6 +163,10 @@ const server = http.createServer(async (req, res) => {
       const ack = handleIncomingMessage(me, frame.payload, null);
       return json(res, ack.type === 'nack' ? 403 : 200, ack.type === 'nack' ? { error: ack.error } : ack);
     }
+    if (url.pathname === '/api/receipt' && req.method === 'POST') {
+      const ok = handleReceipt(me, await readBody(req));
+      return ok ? json(res, 200, { ok: true }) : json(res, 403, { error: 'Bad receipt' });
+    }
     return json(res, 404, { error: 'Unknown endpoint' });
   }
 
@@ -163,6 +192,7 @@ wss.on('connection', (socket, req) => {
     let frame;
     try { frame = JSON.parse(raw); } catch { return send({ type: 'error', message: 'Bad JSON' }); }
     if (frame.type === 'message') send(handleIncomingMessage(me, frame.payload, send));
+    else if (frame.type === 'receipt') handleReceipt(me, frame);
   });
   socket.on('close', remove); // one phone leaving does not affect the others
 });

@@ -19,6 +19,7 @@
   --danger: #dc2626;
   --ok: #16a34a;
   --warn: #d97706;
+  --tick-read: #34b7f1;  /* WhatsApp "seen" blue */
   --radius: 14px;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.08);
   color-scheme: light dark;
@@ -251,8 +252,11 @@ body[data-screen="chat"] #sidebar { display: none; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .text.locked { font-style: italic; color: var(--muted); font-size: 0.9rem; }
 .meta { display: flex; justify-content: flex-end; gap: 4px; font-size: 0.7rem; color: var(--muted); margin-top: 1px; }
-.tick.sent { color: var(--brand); font-weight: 700; }
+.tick { display: inline-flex; align-items: center; color: var(--muted); }
+.tick svg { display: block; }
+.tick.read { color: var(--tick-read); }
 .tick.failed { color: var(--danger); }
+.row-preview .tick { display: inline-flex; vertical-align: -1px; }
 .day-sep { text-align: center; margin: 10px 0 4px; }
 .day-sep span { background: var(--panel); color: var(--muted); font-size: 0.75rem; padding: 3px 10px; border-radius: 999px; box-shadow: var(--shadow); }
 

@@ -5,8 +5,8 @@
  * Filter chips: All / Private / Groups.  Search box filters by name.
  */
 
-import { h, replaceChildren, avatar, shortTime } from './dom.js';
-import { state, conversationTitle, lastMessageOf } from '../store.js';
+import { h, replaceChildren, avatar, shortTime, tick } from './dom.js';
+import { state, conversationTitle, lastMessageOf, deliveryStatus } from '../store.js';
 import { e2e } from '../e2e.js';
 
 export function createChatListView({ onOpen, onNewChat, onNewGroup, onSettings }) {
@@ -43,9 +43,10 @@ export function createChatListView({ onOpen, onNewChat, onNewGroup, onSettings }
 
   function previewText(msg) {
     if (!msg) return 'No messages yet';
-    const who = msg.senderId === state.me?.id ? 'You: ' : '';
     const opened = e2e.decrypt(msg);
-    return who + (opened.ok ? opened.text : '🔒 Encrypted message');
+    const text = opened.ok ? opened.text : '🔒 Encrypted message';
+    // My last message: show its ticks in front, like WhatsApp.
+    return msg.senderId === state.me?.id ? [tick(deliveryStatus(msg)), ' ', text] : text;
   }
 
   function update() {

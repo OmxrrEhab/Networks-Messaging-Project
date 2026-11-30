@@ -8,6 +8,8 @@
  *   server → phone : { type:'ack', messageId, serverTime }
  *   server → phone : { type:'message', payload:{...} }        (someone else's message)
  *   server → phone : { type:'conversation', payload:{...} }   (you were added to a chat)
+ *   phone → server : { type:'receipt', status, conversationId, messageIds }  (I got / saw these)
+ *   server → phone : { type:'receipt', status, conversationId, messageIds, userId }
  *
  * If the connection drops we try again after 0.5s, 1s, 2s, 4s, 8s, 8s...
  * ("exponential back-off") so we don't flood the server.
@@ -82,6 +84,15 @@ export class WebSocketTransport extends BaseTransport {
     const ackPromise = this.waitForAck(frame.payload.messageId);
     this.socket.send(JSON.stringify(frame));
     return ackPromise;
+  }
+
+  /** Receipts need no ack: if they get lost, the phone sends them again later. */
+  sendReceipt(frame) {
+    if (this.status !== 'online' || this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('Not connected'));
+    }
+    this.socket.send(JSON.stringify(frame));
+    return Promise.resolve();
   }
 
   disconnect() {

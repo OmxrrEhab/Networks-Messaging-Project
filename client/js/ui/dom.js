@@ -118,3 +118,27 @@ export function toast(text) {
   document.body.append(el);
   setTimeout(() => el.remove(), 2600);
 }
+
+/* ---------- WhatsApp-style ticks on my messages ---------- */
+
+// Fixed SVG drawings (no user text inside → safe to set as innerHTML).
+const ONE_TICK = '<svg viewBox="0 0 16 11" width="16" height="11" aria-hidden="true"><path d="M1.5 6 4.8 9.3 11 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const TWO_TICKS = '<svg viewBox="0 0 16 11" width="16" height="11" aria-hidden="true"><path d="M1 6 4.3 9.3 10.5 2M7.6 8.6l.7.7L14.5 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CLOCK = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
+const TICK_SVG = { pending: CLOCK, sent: ONE_TICK, delivered: TWO_TICKS, read: TWO_TICKS };
+const TICK_TITLE = {
+  pending: 'Waiting to send',
+  sent: 'Sent',
+  delivered: 'Delivered',
+  read: 'Read',
+  failed: 'Not sent',
+};
+
+/** status = 'pending' | 'sent' | 'delivered' | 'read' | 'failed' (see deliveryStatus in store.js). */
+export function tick(status) {
+  const el = h('span', { class: `tick ${status}`, title: TICK_TITLE[status], 'aria-label': TICK_TITLE[status] });
+  if (status === 'failed') el.textContent = '⚠️';
+  else el.innerHTML = TICK_SVG[status] || '';
+  return el;
+}
