@@ -1,0 +1,96 @@
+# API contract (proposal for the design meeting)
+
+This is what the frontend (Person A) expects from the server (Person B) and the database (Person C).
+**Nothing here is final.** Change it together in the meeting, then update `js/api.js` and `js/transport/` to match.
+
+---
+
+## 1. The message object
+
+Every message looks like this, everywhere: on the wire, in the database, and on the phone.
+
+| Field | Type | Who sets it | Meaning |
+|---|---|---|---|
+| `messageId` | string (UUID) | **sender phone** | Unique id. A resend keeps the SAME id → the server can ignore duplicates |
+| `conversationId` | string | sender phone | Which chat (private or group) |
+| `senderId` | string | server (overwrites) | Who sent it. The server takes it from the token so nobody can fake it |
+| `senderName` | string | server (overwrites) | Display name, so phones don't need to look it up |
+| `text` | string | sender phone | Plain text, OR base64 ciphertext if `encrypted` is true |
+| `encrypted` | boolean | sender phone | `true` → `text` is locked (Feature 3) |
+| `nonce` | string \| null | sender phone | base64, 24 bytes. Needed to unlock. `null` if not encrypted |
+| `sentAt` | number (ms) | sender phone | Phone clock when Send was pressed (only for showing the time) |
+| `serverTime` | number (ms) | **server** | When the server stored it. **Strictly increasing.** Used for order and for "what did I miss?" |
+
+> The server never needs to read `text`. With encryption ON it can't — that is the point.
+
+---
+
+## 2. Live frames (same JSON for BOTH protocols)
+
+| Direction | Frame |
+|---|---|
+| phone → server | `{ "type": "message", "payload": { ...message without serverTime } }` |
+| server → sender | `{ "type": "ack", "messageId": "...", "serverTime": 1764500000000 }` |
+| server → sender | `{ "type": "nack", "messageId": "...", "error": "Not a member" }` (refused, don't retry) |
+| server → members | `{ "type": "message", "payload": { ...full stored message } }` |
+| server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
+| server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
+
+Rules for the server:
+- Store first, **then** ack, then push to the other members' connections.
+- If `messageId` already exists: **don't store again**, just ack again with the old `serverTime`.
+- Push to **all** connections of each member except the sender's own connection (a user may have 2 devices).
+
+### Protocol 1 — WebSocket
+- Connect: `ws://<laptop-ip>:3000/ws?token=<token>`
+- Frames above, one JSON text frame each. Ack comes back on the same socket.
+
+### Protocol 2 — HTTP POST + Server-Sent Events
+- Receive: `GET /sse?token=<token>` → `Content-Type: text/event-stream`, each frame written as `data: {json}\n\n`
+  (send a `: ping\n\n` comment every ~15 s so the connection doesn't time out)
+- Send: `POST /api/send` with the `{type:"message", payload}` frame as the body
+  - `200` → body is the ack frame
+  - `4xx` → `{ "error": "..." }` (refused, phone won't retry; except `401`)
+  - `5xx` / timeout → phone retries later
+
+---
+
+## 3. REST endpoints (normal HTTP + JSON)
+
+All except register/login need the header `Authorization: Bearer <token>`.
+Errors: any non-2xx status with body `{ "error": "human readable message" }`.
+
+| Method & path | Body | Returns |
+|---|---|---|
+| `POST /api/register` | `{ username, password, displayName }` | `{ user, token }` |
+| `POST /api/login` | `{ username, password }` | `{ user, token }` |
+| `GET /api/me` | – | `user` |
+| `GET /api/users` | – | `[user]` |
+| `GET /api/conversations` | – | `[conversation]` (only mine) |
+| `POST /api/conversations/private` | `{ userId }` | `conversation` (returns the existing one if it already exists) |
+| `POST /api/groups` | `{ name, memberIds: [] }` | `conversation` (creator is added automatically) |
+| `GET /api/conversations/:id/messages` | – | `[message]` history of one chat |
+| `GET /api/messages/missed?since=<serverTime>` | – | `[message]` in all my chats with `serverTime > since` |
+
+`user = { id, username, displayName }` (never the password)
+`conversation = { id, type: "private" | "group", name, members: [userId], createdAt }`
+
+---
+
+## 4. Reconnecting (how missed messages come back)
+
+Every time a phone becomes **online** (first connect AND every reconnect), the phone does:
+
+1. `GET /api/conversations` → maybe I was added to a group while offline
+2. `GET /api/messages/missed?since=<newest serverTime I have>` → everything I missed
+3. Re-send everything still in my outbox (same `messageId`s → server de-duplicates)
+
+This is the same for both protocols, so B and C only need to support the two endpoints above.
+
+---
+
+## 5. Questions to settle in the meeting
+- [ ] Token format (random string from C's login, stored in a sessions table?)
+- [ ] Port (3000?) and does B's server serve the `client/` folder as static files?
+- [ ] Ask the TA: do WebSocket and HTTP POST + SSE count as our two application-layer protocols?
+- [ ] Server statistics page — B's (e.g. `/stats`), not part of the phone UI?
