@@ -1,0 +1,254 @@
+/**
+ * chatView.js — one open conversation (private OR group).
+ *
+ *   ┌ header: ← back · avatar · name · members/“Private chat” · 🔒 · ℹ️
+ *   │ messages (mine on the right, others on the left;
+ *   │           in groups we also show WHO wrote each message)
+ *   └ composer: text box + Send   (Enter = send, Shift+Enter = new line)
+ *
+ * The header and the message list are re-drawn on every store change,
+ * but the text box is created once, so what you are typing is never lost.
+ */
+
+import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast } from './dom.js';
+import { state, conversationTitle, userName, messagesOf, addMessage, notify } from '../store.js';
+import { api } from '../api.js';
+import { e2e } from '../e2e.js';
+import { sendText } from '../messaging.js';
+
+const STATUS_ICON = { pending: '🕓', sent: '✓', failed: '⚠️' };
+const STATUS_TITLE = { pending: 'Waiting to send', sent: 'Received by server', failed: 'Not sent' };
+
+export function createChatView({ onBack }) {
+  let conversationId = null;
+  let lastRenderedCount = 0;
+
+  const header = h('header', { class: 'panel-header chat-header' });
+  const list = h('div', { class: 'messages', role: 'log', 'aria-live': 'polite' });
+  const input = h('textarea', {
+    rows: 1,
+    placeholder: 'Message',
+    'aria-label': 'Message',
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        send();
+      }
+    },
+    oninput: autoGrow,
+  });
+  const sendBtn = h('button', { class: 'send-btn', 'aria-label': 'Send', onclick: send }, '➤');
+  const lockHint = h('div', { class: 'lock-hint' });
+  const composer = h('footer', { class: 'composer' }, input, sendBtn);
+
+  const el = h('section', { class: 'panel chat' }, header, list, lockHint, composer);
+
+  function autoGrow() {
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+  }
+
+  function send() {
+    if (!conversationId || !input.value.trim()) return;
+    sendText(conversationId, input.value);
+    input.value = '';
+    autoGrow();
+    input.focus();
+  }
+
+  /** Open a chat: draw it and load its history from the server. */
+  async function show(id) {
+    conversationId = id;
+    lastRenderedCount = 0;
+    input.value = '';
+    update();
+    if (window.matchMedia('(min-width: 800px)').matches) input.focus();
+    try {
+      const history = await api.getMessages(id);
+      history.forEach((m) => addMessage({ ...m, status: 'sent' }));
+    } catch (err) {
+      toast(`Could not load history: ${err.message}`);
+    }
+  }
+
+  /* ---------- header ---------- */
+
+  function renderHeader(conv) {
+    const title = conversationTitle(conv);
+    const isGroup = conv.type === 'group';
+    const locked = e2e.isEnabled(conv.id);
+    const subtitle = isGroup
+      ? conv.members.map((id) => (id === state.me.id ? 'You' : userName(id).split(' ')[0])).join(', ')
+      : 'Private chat';
+
+    replaceChildren(
+      header,
+      h('button', { class: 'icon-btn back', 'aria-label': 'Back to chats', onclick: onBack }, '←'),
+      avatar(title, { group: isGroup, size: 38 }),
+      h('div', { class: 'title' }, h('h2', {}, title), h('span', { class: 'subtitle' }, subtitle)),
+      h('button', {
+        class: `icon-btn${locked ? ' on' : ''}`,
+        title: locked ? 'Encryption ON' : 'Encryption OFF',
+        'aria-label': 'Encryption settings',
+        onclick: () => openEncryptionModal(conv),
+      }, locked ? '🔒' : '🔓'),
+      isGroup ? h('button', { class: 'icon-btn', 'aria-label': 'Group info', onclick: () => openGroupInfo(conv) }, 'ℹ️') : null
+    );
+
+    lockHint.textContent = locked ? '🔒 Messages you send here are end-to-end encrypted' : '';
+    lockHint.hidden = !locked;
+  }
+
+  /* ---------- messages ---------- */
+
+  function renderMessage(msg, prev, isGroup) {
+    const mine = msg.senderId === state.me.id;
+    const opened = e2e.decrypt(msg);
+    const sameSenderAsPrev = prev && prev.senderId === msg.senderId;
+    const showName = isGroup && !mine && !sameSenderAsPrev;
+
+    let body;
+    if (opened.ok) {
+      body = h('div', { class: 'text' }, opened.text);
+    } else {
+      body = h(
+        'div',
+        { class: 'text locked' },
+        opened.reason === 'no-key' ? '🔒 Encrypted message — tap 🔓 above and enter the chat secret' : '🔒 Cannot decrypt — wrong secret?'
+      );
+    }
+
+    return h(
+      'div',
+      { class: `bubble-row ${mine ? 'mine' : 'theirs'}${sameSenderAsPrev ? ' grouped' : ''}` },
+      h(
+        'div',
+        { class: 'bubble' },
+        showName ? h('div', { class: 'sender', style: `color:${avatarColor(msg.senderName || '')}` }, msg.senderName || userName(msg.senderId)) : null,
+        body,
+        h(
+          'div',
+          { class: 'meta' },
+          msg.encrypted ? h('span', { title: 'End-to-end encrypted' }, '🔒') : null,
+          h('span', {}, clockTime(msg.sentAt)),
+          mine ? h('span', { class: `tick ${msg.status}`, title: STATUS_TITLE[msg.status] }, STATUS_ICON[msg.status] || '') : null
+        )
+      )
+    );
+  }
+
+  function renderDaySeparator(ms) {
+    const d = new Date(ms);
+    const today = new Date();
+    const label = d.toDateString() === today.toDateString() ? 'Today' : d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+    return h('div', { class: 'day-sep' }, h('span', {}, label));
+  }
+
+  function renderMessages(conv) {
+    const msgs = messagesOf(conv.id);
+    // Stay at the bottom if we were at the bottom (or it's a new message from me).
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const iSentNew = msgs.length > lastRenderedCount && msgs[msgs.length - 1]?.senderId === state.me.id;
+
+    if (msgs.length === 0) {
+      replaceChildren(list, h('div', { class: 'empty' }, 'No messages yet. Say hi 👋'));
+    } else {
+      const nodes = [];
+      let lastDay = '';
+      msgs.forEach((m, i) => {
+        const day = new Date(m.sentAt).toDateString();
+        if (day !== lastDay) {
+          nodes.push(renderDaySeparator(m.sentAt));
+          lastDay = day;
+        }
+        nodes.push(renderMessage(m, day === new Date(msgs[i - 1]?.sentAt).toDateString() ? msgs[i - 1] : null, conv.type === 'group'));
+      });
+      replaceChildren(list, nodes);
+    }
+
+    if (nearBottom || iSentNew || lastRenderedCount === 0) list.scrollTop = list.scrollHeight;
+    lastRenderedCount = msgs.length;
+  }
+
+  function update() {
+    const conv = state.conversations.get(conversationId);
+    if (!conv) {
+      replaceChildren(header);
+      replaceChildren(list, h('div', { class: 'empty' }, 'Choose a chat'));
+      return;
+    }
+    renderHeader(conv);
+    renderMessages(conv);
+  }
+
+  return { el, show, update, get conversationId() { return conversationId; } };
+}
+
+/* ---------- pop-ups ---------- */
+
+function openEncryptionModal(conv) {
+  const enabled = e2e.isEnabled(conv.id);
+  const secret = h('input', { type: 'password', placeholder: 'Shared secret', autocomplete: 'off' });
+  const show = h('label', { class: 'check' },
+    h('input', { type: 'checkbox', onchange: (e) => { secret.type = e.target.checked ? 'text' : 'password'; } }),
+    ' Show secret');
+
+  const actions = [];
+  if (enabled) {
+    actions.push({
+      label: 'Turn off',
+      onClick: (close) => {
+        e2e.removeSecret(conv.id);
+        toast('Encryption turned off for this chat');
+        close();
+        refresh();
+      },
+    });
+  }
+  actions.push({ label: 'Cancel', onClick: (close) => close() });
+  actions.push({
+    label: enabled ? 'Change secret' : 'Turn on',
+    primary: true,
+    onClick: (close) => {
+      if (secret.value.length < 4) return toast('Use at least 4 characters');
+      e2e.setSecret(conv.id, secret.value);
+      toast('🔒 Encryption ON for this chat');
+      close();
+      refresh();
+    },
+  });
+
+  openModal({
+    title: enabled ? '🔒 Encryption is ON' : '🔓 Turn on encryption',
+    body: h(
+      'div',
+      { class: 'modal-body' },
+      h('p', {}, 'Everyone in this chat must type the SAME secret on their own phone. ',
+        'Messages are locked on your phone and unlocked on theirs — the server only sees scrambled text.'),
+      h('p', { class: 'muted' }, 'Tell the secret to your friends in person, not in this chat.'),
+      secret,
+      show
+    ),
+    actions,
+  });
+}
+
+function openGroupInfo(conv) {
+  openModal({
+    title: conv.name,
+    body: h(
+      'div',
+      { class: 'modal-body' },
+      h('p', { class: 'muted' }, `${conv.members.length} members`),
+      h('ul', { class: 'member-list' },
+        conv.members.map((id) =>
+          h('li', {}, avatar(userName(id), { size: 32 }), h('span', {}, id === state.me.id ? `${userName(id)} (you)` : userName(id)))))
+    ),
+    actions: [{ label: 'Close', primary: true, onClick: (close) => close() }],
+  });
+}
+
+/** Encryption changed → redraw everything (previews, locks, bubbles). */
+function refresh() {
+  notify();
+}
