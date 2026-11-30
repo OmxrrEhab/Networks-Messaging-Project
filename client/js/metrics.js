@@ -6,6 +6,8 @@
  *      arrives. Grouped by protocol (WebSocket vs SSE), by encrypted vs
  *      plain, and by private vs group chat.
  *   2. Encryption / decryption time in milliseconds.
+ *   3. Startup: page navigation start → chat list ready (to compare the
+ *      web app with the native app in mobile/, see docs/web-vs-native.md).
  *
  * We measure on ONE phone (send time and ack time use the same clock),
  * so phones with different clocks do not spoil the numbers.
@@ -48,6 +50,11 @@ export const metrics = {
     save();
   },
 
+  /** Page start → chat list ready (once per page load). */
+  recordStartup(ms) {
+    this.recordCrypto('startup', ms);
+  },
+
   /** Rows for the Settings screen: one row per group of samples. */
   table() {
     const rows = [];
@@ -58,9 +65,9 @@ export const metrics = {
       groups.get(name).push(s.rttMs);
     }
     for (const [name, values] of [...groups].sort()) rows.push({ name: `RTT ${name}`, ...summary(values) });
-    for (const kind of ['encrypt', 'decrypt']) {
+    for (const kind of ['encrypt', 'decrypt', 'startup']) {
       const values = data.crypto.filter((c) => c.kind === kind).map((c) => c.ms);
-      if (values.length) rows.push({ name: `${kind} time`, ...summary(values) });
+      if (values.length) rows.push({ name: kind === 'startup' ? 'Startup → chat list' : `${kind} time`, ...summary(values) });
     }
     return rows;
   },

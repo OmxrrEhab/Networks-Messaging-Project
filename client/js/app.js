@@ -22,6 +22,7 @@ import { createChatView } from './ui/chatView.js';
 import { createNewChatView, createNewGroupView } from './ui/newChatView.js';
 import { createSettingsView } from './ui/settingsView.js';
 import { applyTheme } from './theme.js';
+import { metrics } from './metrics.js';
 
 const authRoot = document.getElementById('auth');
 const appRoot = document.getElementById('app');
@@ -106,7 +107,7 @@ function showAuth() {
   renderAuth(authRoot, { onLoggedIn: ({ user, token }) => { setToken(token); enterApp(user); } });
 }
 
-async function enterApp(user) {
+async function enterApp(user, { fromSavedLogin = false } = {}) {
   setMe(user);
   authRoot.hidden = true;
   appRoot.hidden = false;
@@ -116,6 +117,9 @@ async function enterApp(user) {
     const [users, conversations] = await Promise.all([api.getUsers(), api.getConversations()]);
     setUsers(users);
     setConversations(conversations);
+    // page start (incl. downloading HTML/JS over Wi-Fi) → chat list ready; compare with mobile/.
+    // Only when opened with a saved login, so time spent typing a password doesn't count.
+    if (fromSavedLogin) metrics.recordStartup(performance.now());
   } catch (err) {
     console.warn('Could not load users/chats yet:', err); // they reload when we connect
   }
@@ -137,7 +141,7 @@ async function boot() {
   document.body.dataset.mode = CONFIG.MODE;
   if (!getToken()) return showAuth();
   try {
-    enterApp(await api.me()); // saved login on this phone
+    enterApp(await api.me(), { fromSavedLogin: true }); // saved login on this phone
   } catch {
     setToken(null);
     showAuth();
