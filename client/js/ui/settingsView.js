@@ -1,5 +1,5 @@
 /**
- * settingsView.js — profile, protocol switch, performance numbers, logout.
+ * settingsView.js — profile, dark mode, protocol switch, performance numbers, logout.
  *
  * The protocol switch is how we demo/compare the two application-layer
  * protocols: change it here, send messages, and the table below shows
@@ -13,6 +13,7 @@ import { PROTOCOLS } from '../transport/transport.js';
 import { getProtocol, switchProtocol, simulateDrop } from '../messaging.js';
 import { metrics } from '../metrics.js';
 import { mockBackend } from '../mockBackend.js';
+import { getTheme, setTheme } from '../theme.js';
 
 export function createSettingsView({ onBack, onLogout }) {
   const profile = h('div', { class: 'profile' });
@@ -22,6 +23,12 @@ export function createSettingsView({ onBack, onLogout }) {
     Object.entries(PROTOCOLS).map(([value, label]) => h('option', { value }, label))
   );
   const statsTable = h('table', { class: 'stats' });
+  const darkToggle = h('input', {
+    type: 'checkbox',
+    role: 'switch',
+    'aria-label': 'Dark mode',
+    onchange: (e) => setTheme(e.target.checked ? 'dark' : 'light'),
+  });
 
   const mockTools =
     CONFIG.MODE === 'mock'
@@ -39,6 +46,12 @@ export function createSettingsView({ onBack, onLogout }) {
       h('div', { class: 'title' }, h('h1', {}, 'Settings'))),
     h('div', { class: 'settings-body' },
       profile,
+      h('div', { class: 'card' },
+        h('label', { class: 'switch-row' },
+          h('div', {},
+            h('h3', {}, 'Dark mode'),
+            h('p', { class: 'muted', style: 'margin:2px 0 0' }, 'Midnight when on, Ocean calm when off')),
+          h('span', { class: 'switch' }, darkToggle, h('span', { class: 'track' })))),
       h('div', { class: 'card' },
         h('h3', {}, 'Messaging protocol'),
         h('p', { class: 'muted' }, 'Both work with the same server. Switch to compare them.'),
@@ -68,6 +81,7 @@ export function createSettingsView({ onBack, onLogout }) {
         h('div', {}, h('strong', {}, state.me.displayName), h('div', { class: 'muted' }, `@${state.me.username}`)));
     }
     protocolSelect.value = getProtocol();
+    darkToggle.checked = getTheme() === 'dark';
 
     const rows = metrics.table();
     const fmt = (n) => (n < 1 ? n.toFixed(3) : n.toFixed(1));

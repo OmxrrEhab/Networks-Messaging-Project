@@ -21,6 +21,7 @@ import { createChatListView } from './ui/chatListView.js';
 import { createChatView } from './ui/chatView.js';
 import { createNewChatView, createNewGroupView } from './ui/newChatView.js';
 import { createSettingsView } from './ui/settingsView.js';
+import { applyTheme } from './theme.js';
 
 const authRoot = document.getElementById('auth');
 const appRoot = document.getElementById('app');
@@ -131,6 +132,7 @@ function logout() {
 /* ---------- start ---------- */
 
 async function boot() {
+  applyTheme();
   document.body.dataset.mode = CONFIG.MODE;
   if (!getToken()) return showAuth();
   try {

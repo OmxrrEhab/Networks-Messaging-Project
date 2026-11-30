@@ -1,42 +1,55 @@
 /* =========================================================
    styles.css — mobile-first styles.
    Phone: one screen at a time.  ≥800px: list + chat side by side.
-   Colours are variables, so dark mode only changes the variables.
+   Colours are variables, so dark mode only changes the variables
+   (<html data-theme="dark">, switched in Settings — see js/theme.js).
    ========================================================= */
 
 :root {
-  --brand: #0f766e;
-  --brand-strong: #115e59;
-  --brand-soft: #ccfbf1;
-  --bg: #f4f5f7;
+  /* ---- Light theme: "Ocean calm" — clean, trusted, classic ---- */
+  --brand: #2563eb;          /* ocean blue: my bubbles, buttons */
+  --brand-strong: #1d4ed8;
+  --brand-soft: #dbeafe;
+  --bg: #f1f5f9;
   --panel: #ffffff;
-  --chat-bg: #eef2f1;
-  --text: #111827;
-  --muted: #6b7280;
-  --border: #e5e7eb;
-  --mine: #d1fae5;
-  --theirs: #ffffff;
+  --chat-bg: #ffffff;
+  --text: #0f172a;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --mine: #2563eb;
+  --mine-text: #ffffff;
+  --theirs: #f1f5f9;
   --danger: #dc2626;
-  --ok: #16a34a;
+  --ok: #14b8a6;             /* teal: "online" bar */
   --warn: #d97706;
-  --tick-read: #34b7f1;  /* WhatsApp "seen" blue */
+  --tick-read: #2563eb;      /* blue ✓✓ in the chat list */
+  --tick-read-mine: #7ee7ff; /* blue ✓✓ on top of my (blue) bubble */
   --radius: 14px;
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.08);
-  color-scheme: light dark;
+  --shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+  color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b1110;
-    --panel: #131b1a;
-    --chat-bg: #0e1615;
-    --text: #e5e7eb;
-    --muted: #9ca3af;
-    --border: #23302e;
-    --mine: #134e4a;
-    --theirs: #1f2a29;
-    --brand-soft: #134e4a;
-  }
+/* ---- Dark theme: "Midnight" — dark, modern, easy on eyes ---- */
+:root[data-theme="dark"] {
+  --brand: #7c5cff;          /* violet: my bubbles, buttons */
+  --brand-strong: #6a48f5;
+  --brand-soft: #2a2546;
+  --bg: #0f1115;
+  --panel: #16191f;
+  --chat-bg: #0f1115;
+  --text: #e6e8ee;
+  --muted: #9aa1b2;
+  --border: #2a2f3a;
+  --mine: #7c5cff;
+  --mine-text: #ffffff;
+  --theirs: #22262f;
+  --danger: #f87171;
+  --ok: #22d3a5;             /* mint: "online" bar */
+  --warn: #f59e0b;
+  --tick-read: #4fc3ff;
+  --tick-read-mine: #8be9ff;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -170,7 +183,8 @@ body[data-screen="chat"] #sidebar { display: none; }
 .status-bar .dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; flex-shrink: 0; }
 .status-bar .protocol { opacity: 0.85; font-weight: 500; }
 .status-bar .extra { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-.status-bar[data-status="online"] { background: var(--ok); }
+.status-bar[data-status="online"] { background: var(--ok); color: #042f2e; } /* dark text: white is hard to read on teal/mint */
+.status-bar[data-status="online"] .dot { background: #042f2e; }
 .status-bar[data-status="connecting"] { background: var(--warn); }
 .status-bar[data-status="connecting"] .dot { animation: blink 1s infinite; }
 .status-bar[data-status="offline"] { background: var(--danger); }
@@ -246,7 +260,10 @@ body[data-screen="chat"] #sidebar { display: none; }
   box-shadow: var(--shadow);
   background: var(--theirs);
 }
-.mine .bubble { background: var(--mine); border-bottom-right-radius: 4px; }
+.mine .bubble { background: var(--mine); color: var(--mine-text); border-bottom-right-radius: 4px; }
+.mine .meta, .mine .text.locked { color: rgb(255 255 255 / 0.75); }
+.mine .tick { color: inherit; }
+.mine .tick.read { color: var(--tick-read-mine); }
 .theirs .bubble { border-bottom-left-radius: 4px; }
 .sender { font-size: 0.8rem; font-weight: 700; margin-bottom: 1px; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -293,6 +310,19 @@ body[data-screen="chat"] #sidebar { display: none; }
 .card h3 { margin: 0; font-size: 1rem; }
 .card p { margin: 0; }
 .row-buttons { display: flex; gap: 8px; }
+
+/* On/off switch (Settings → Dark mode) */
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.switch { position: relative; flex-shrink: 0; width: 46px; height: 26px; }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.switch .track { position: absolute; inset: 0; border-radius: 999px; background: var(--border); transition: background 0.2s; }
+.switch .track::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); transition: transform 0.2s;
+}
+.switch input:checked + .track { background: var(--brand); }
+.switch input:checked + .track::after { transform: translateX(20px); }
+.switch input:focus-visible + .track { outline: 2px solid var(--brand); outline-offset: 2px; }
 .stats { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
 .stats th, .stats td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }
 .stats th { color: var(--muted); font-weight: 600; }
