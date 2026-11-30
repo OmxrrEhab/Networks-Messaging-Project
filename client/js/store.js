@@ -1,0 +1,149 @@
+/**
+ * store.js — everything the app currently knows, in one object.
+ *
+ * Views never change data directly; they call store functions.
+ * Every change calls notify(), and the app re-draws what is on screen.
+ *
+ * Messages are kept in a Map keyed by messageId.
+ * → If the same message arrives twice (a resend, a reconnect, the
+ *   history AND the live push), it simply overwrites itself.
+ *   That is the client-side half of "no message duplication".
+ */
+
+const listeners = new Set();
+
+export const state = {
+  me: null,                       // { id, username, displayName }
+  users: new Map(),               // userId → user
+  conversations: new Map(),       // conversationId → { id, type, name, members[] }
+  messages: new Map(),            // conversationId → Map(messageId → message)
+  unread: new Map(),              // conversationId → number
+  activeConversationId: null,     // chat open on screen
+  connection: { status: 'offline', label: '' },
+  outboxCount: 0,                 // messages waiting to be sent
+  lastServerTime: 0,              // newest serverTime we have seen (for "what did I miss?")
+};
+
+export function subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+// Many changes can happen at once (e.g. 50 missed messages);
+// we redraw only once per animation frame.
+let scheduled = false;
+export function notify() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    listeners.forEach((fn) => fn(state));
+  });
+}
+
+/* ---------------- users & conversations ---------------- */
+
+export function setMe(user) {
+  state.me = user;
+  notify();
+}
+
+export function setUsers(list) {
+  state.users = new Map(list.map((u) => [u.id, u]));
+  notify();
+}
+
+export function upsertConversation(conv) {
+  state.conversations.set(conv.id, conv);
+  if (!state.messages.has(conv.id)) state.messages.set(conv.id, new Map());
+  notify();
+}
+
+export function setConversations(list) {
+  list.forEach(upsertConversation);
+}
+
+/** Name to show: group name, or the OTHER person's name for a private chat. */
+export function conversationTitle(conv) {
+  if (!conv) return '';
+  if (conv.type === 'group') return conv.name || 'Group';
+  const otherId = conv.members.find((id) => id !== state.me?.id) || conv.members[0];
+  return userName(otherId);
+}
+
+export function userName(userId) {
+  return state.users.get(userId)?.displayName || userId;
+}
+
+/* ---------------- messages ---------------- */
+
+/**
+ * Add or update a message. Returns true if it is NEW.
+ * `fromOthers` = it arrived from the network (so it may be unread).
+ */
+export function addMessage(msg, { fromOthers = false } = {}) {
+  if (!state.messages.has(msg.conversationId)) state.messages.set(msg.conversationId, new Map());
+  const box = state.messages.get(msg.conversationId);
+  const existing = box.get(msg.messageId);
+  box.set(msg.messageId, { ...existing, ...msg });
+
+  if (msg.serverTime && msg.serverTime > state.lastServerTime) state.lastServerTime = msg.serverTime;
+
+  const isNew = !existing;
+  if (isNew && fromOthers && msg.senderId !== state.me?.id && msg.conversationId !== state.activeConversationId) {
+    state.unread.set(msg.conversationId, (state.unread.get(msg.conversationId) || 0) + 1);
+  }
+  notify();
+  return isNew;
+}
+
+/** Messages of one chat, oldest first (server order when we know it). */
+export function messagesOf(conversationId) {
+  const box = state.messages.get(conversationId);
+  if (!box) return [];
+  return [...box.values()].sort(byServerOrder);
+}
+
+/** Acked messages in server order; not-yet-acked ones (no serverTime) go last. */
+function byServerOrder(a, b) {
+  const aHas = a.serverTime != null;
+  const bHas = b.serverTime != null;
+  if (aHas && bHas) return a.serverTime - b.serverTime;
+  if (aHas !== bHas) return aHas ? -1 : 1;
+  return a.sentAt - b.sentAt;
+}
+
+export function lastMessageOf(conversationId) {
+  const list = messagesOf(conversationId);
+  return list[list.length - 1] || null;
+}
+
+/* ---------------- screen state ---------------- */
+
+export function openConversation(conversationId) {
+  state.activeConversationId = conversationId;
+  if (conversationId) state.unread.delete(conversationId);
+  notify();
+}
+
+export function setConnection(status, label) {
+  state.connection = { status, label };
+  notify();
+}
+
+export function setOutboxCount(n) {
+  state.outboxCount = n;
+  notify();
+}
+
+export function clearAll() {
+  state.me = null;
+  state.users.clear();
+  state.conversations.clear();
+  state.messages.clear();
+  state.unread.clear();
+  state.activeConversationId = null;
+  state.lastServerTime = 0;
+  state.outboxCount = 0;
+  notify();
+}
