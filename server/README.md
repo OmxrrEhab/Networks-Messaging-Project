@@ -26,6 +26,7 @@ To start from an empty database, stop the server and delete the `data/` folder.
 |---|---|
 | `src/db.js` | All SQL: tables, register/login (scrypt password hashes), chats, messages, receipts |
 | `src/server.js` | REST API, WebSocket (`/ws`), SSE (`/sse` + `POST /api/send`), presence, static files |
+| `bench/udp-tcp.js` | UDP vs TCP benchmark (advanced option), see [`bench/README.md`](bench/README.md) |
 | `test/server.test.js` | Starts the server on a temp DB, chats over both protocols, restarts, checks history |
 
 ## How it guarantees the requirements

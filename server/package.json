@@ -10,7 +10,9 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "bench:server": "node bench/udp-tcp.js server",
+    "bench:client": "node bench/udp-tcp.js client"
   },
   "dependencies": {
     "ws": "^8.18.0"
