@@ -14,7 +14,8 @@
  */
 
 import { BaseTransport, permanentError } from './baseTransport.js';
-import { mockBackend } from '../mockBackend.js';
+import { mockBackend, HEARTBEAT_MS } from '../mockBackend.js';
+import { uuid } from '../ui/dom.js';
 
 export class MockTransport extends BaseTransport {
   constructor(token, protocol) {
@@ -24,6 +25,9 @@ export class MockTransport extends BaseTransport {
     this.label = `${protocol === 'sse' ? 'HTTP POST + SSE' : 'WebSocket'} (mock)`;
     this.unsubscribe = null;
     this.dropTimer = null;
+    this.tabId = uuid();          // this tab = one "connection" for presence
+    this.heartbeatTimer = null;
+    this.onPageHide = () => mockBackend.leave(this.token, this.tabId); // tab closed → offline
   }
 
   connect() {
@@ -38,6 +42,7 @@ export class MockTransport extends BaseTransport {
         if (frame.type === 'conversation' && !frame.payload.members.includes(this.token)) return;
         this.receive(frame);
       });
+      this.startPresence();
       this.setStatus('online');
     }, 300);
   }
@@ -78,8 +83,34 @@ export class MockTransport extends BaseTransport {
     );
   }
 
+  /**
+   * Like a real server seeing an open connection: beat regularly so others
+   * see us "online". Each beat also re-checks everyone else, so a tab that
+   * crashed (no goodbye) turns into "last seen ..." for us.
+   */
+  startPresence() {
+    this.stopPresence(false);
+    window.addEventListener('pagehide', this.onPageHide);
+    const beat = () => {
+      mockBackend.heartbeat(this.token, this.tabId);
+      for (const u of mockBackend.listUsers()) {
+        this.receive({ type: 'presence', userId: u.id, online: u.online, lastSeen: u.lastSeen });
+      }
+    };
+    beat();
+    this.heartbeatTimer = setInterval(beat, HEARTBEAT_MS);
+  }
+
+  stopPresence(leave = true) {
+    clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    window.removeEventListener('pagehide', this.onPageHide);
+    if (leave) mockBackend.leave(this.token, this.tabId);
+  }
+
   /** Pretend the connection is lost for a few seconds. */
   simulateDrop(seconds = 5) {
+    this.stopPresence();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.setStatus('offline');
@@ -93,6 +124,7 @@ export class MockTransport extends BaseTransport {
   reconnectNow() {}
 
   disconnect() {
+    this.stopPresence();
     clearTimeout(this.dropTimer);
     this.dropTimer = null;
     this.unsubscribe?.();

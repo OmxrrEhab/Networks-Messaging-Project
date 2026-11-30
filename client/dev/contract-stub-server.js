@@ -34,10 +34,29 @@ const userFromToken = (token) => users.find((u) => u.id === token); // stub: tok
 
 /* ---------- live connections: userId → Set of senders ---------- */
 const clients = new Map();
+const lastSeen = new Map(); // userId → ms when their LAST connection closed
+
+/** Presence ("online" / "last seen") = does this user have at least one open connection? */
+const presenceOf = (userId) => ({ userId, online: (clients.get(userId)?.size || 0) > 0, lastSeen: lastSeen.get(userId) ?? null });
+
+/** Tell everyone who shares a chat with `userId` (and their other devices). */
+function pushPresence(userId) {
+  const audience = new Set(conversations.filter((c) => c.members.includes(userId)).flatMap((c) => c.members));
+  audience.add(userId);
+  pushTo(audience, { type: 'presence', ...presenceOf(userId) });
+}
+
 function addClient(userId, sendFn) {
   if (!clients.has(userId)) clients.set(userId, new Set());
   clients.get(userId).add(sendFn);
-  return () => clients.get(userId).delete(sendFn);
+  if (clients.get(userId).size === 1) pushPresence(userId); // first device → online
+  return () => {
+    clients.get(userId).delete(sendFn);
+    if (clients.get(userId).size === 0) { // last device gone → offline, remember when
+      lastSeen.set(userId, Date.now());
+      pushPresence(userId);
+    }
+  };
 }
 function pushTo(userIds, frame, exceptSend) {
   for (const id of userIds) for (const send of clients.get(id) || []) if (send !== exceptSend) send(frame);
@@ -127,7 +146,9 @@ const server = http.createServer(async (req, res) => {
     if (!me) return json(res, 401, { error: 'Not logged in' });
     const mine = conversations.filter((c) => c.members.includes(me.id));
     if (url.pathname === '/api/me') return json(res, 200, publicUser(me));
-    if (url.pathname === '/api/users') return json(res, 200, users.map(publicUser));
+    if (url.pathname === '/api/users') {
+      return json(res, 200, users.map((u) => { const { online, lastSeen } = presenceOf(u.id); return { ...publicUser(u), online, lastSeen }; }));
+    }
     if (url.pathname === '/api/conversations') return json(res, 200, mine);
     if (url.pathname === '/api/messages/missed') {
       const since = Number(url.searchParams.get('since') || 0);

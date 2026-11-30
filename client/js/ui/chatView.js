@@ -1,7 +1,7 @@
 /**
  * chatView.js — one open conversation (private OR group).
  *
- *   ┌ header: ← back · avatar · name · members/“Private chat” · 🔒 · ℹ️
+ *   ┌ header: ← back · avatar · name · members / “online” / “last seen …” · 🔒 · ℹ️
  *   │ messages (mine on the right, others on the left;
  *   │           in groups we also show WHO wrote each message)
  *   └ composer: text box + Send   (Enter = send, Shift+Enter = new line)
@@ -10,7 +10,7 @@
  * but the text box is created once, so what you are typing is never lost.
  */
 
-import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, tick } from './dom.js';
+import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, tick, lastSeenText } from './dom.js';
 import { state, conversationTitle, userName, messagesOf, addMessage, notify, deliveryStatus } from '../store.js';
 import { api } from '../api.js';
 import { e2e } from '../e2e.js';
@@ -74,15 +74,19 @@ export function createChatView({ onBack }) {
     const title = conversationTitle(conv);
     const isGroup = conv.type === 'group';
     const locked = e2e.isEnabled(conv.id);
+    // Private chat: "online" / "last seen today at 14:32" (like WhatsApp).
+    // While WE are offline we can't know, so we show nothing rather than something stale.
+    const other = isGroup ? null : state.users.get(conv.members.find((id) => id !== state.me.id));
+    const presence = !isGroup && state.connection.status === 'online' ? lastSeenText(other) : '';
     const subtitle = isGroup
       ? conv.members.map((id) => (id === state.me.id ? 'You' : userName(id).split(' ')[0])).join(', ')
-      : 'Private chat';
+      : presence || 'Private chat';
 
     replaceChildren(
       header,
       h('button', { class: 'icon-btn back', 'aria-label': 'Back to chats', onclick: onBack }, '←'),
       avatar(title, { group: isGroup, size: 38 }),
-      h('div', { class: 'title' }, h('h2', {}, title), h('span', { class: 'subtitle' }, subtitle)),
+      h('div', { class: 'title' }, h('h2', {}, title), h('span', { class: `subtitle${presence === 'online' ? ' online' : ''}` }, subtitle)),
       h('button', {
         class: `icon-btn${locked ? ' on' : ''}`,
         title: locked ? 'Encryption ON' : 'Encryption OFF',

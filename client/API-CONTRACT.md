@@ -38,6 +38,7 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | server → members | `{ "type": "message", "payload": { ...full stored message } }` |
 | server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
 | server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
+| server → phones | `{ "type": "presence", "userId": "...", "online": true \| false, "lastSeen": 1764500000000 \| null }` |
 | phone → server | `{ "type": "receipt", "status": "delivered" \| "read", "conversationId": "...", "messageIds": ["..."] }` (no ack) |
 | server → members | `{ "type": "receipt", "status": "...", "conversationId": "...", "messageIds": ["..."], "userId": "<who got/saw them>" }` |
 
@@ -45,6 +46,9 @@ Rules for the server:
 - Store first, **then** ack, then push to the other members' connections.
 - If `messageId` already exists: **don't store again**, just ack again with the old `serverTime`.
 - Push to **all** connections of each member except the sender's own connection (a user may have 2 devices).
+- Presence ("last seen"): a user is **online** while they have at least one open WebSocket or SSE connection.
+  When their first connection opens → push `presence` with `online: true`. When their last one closes →
+  save `lastSeen = now` and push `online: false`. Push it to everyone who shares a chat with them.
 - Receipts (WhatsApp ticks): add the user to the message's `deliveredTo` (and `readBy` if `"read"`; read implies delivered),
   ignore the sender's own messages and non-members, set `receiptTime` from the **same increasing clock** as `serverTime`,
   then push the receipt frame to all members of the chat. Only push the `messageIds` that actually changed.
@@ -82,7 +86,7 @@ Errors: any non-2xx status with body `{ "error": "human readable message" }`.
 | `GET /api/conversations/:id/messages` | – | `[message]` history of one chat |
 | `GET /api/messages/missed?since=<serverTime>` | – | `[message]` in all my chats with `serverTime > since` **or** `receiptTime > since` (so ticks catch up after a reconnect) |
 
-`user = { id, username, displayName }` (never the password)
+`user = { id, username, displayName, online, lastSeen }` (never the password; `lastSeen` = ms, or `null` if never connected)
 `conversation = { id, type: "private" | "group", name, members: [userId], createdAt }`
 
 ---

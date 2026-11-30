@@ -77,6 +77,26 @@ export function clockTime(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/**
+ * WhatsApp-style presence line:
+ *   "online" · "last seen today at 14:32" · "last seen yesterday at 09:10"
+ *   "last seen Monday at 18:05" (this week) · "last seen 12 Mar 2026"
+ */
+export function lastSeenText(user) {
+  if (!user) return '';
+  if (user.online) return 'online';
+  if (!user.lastSeen) return '';
+  const d = new Date(user.lastSeen);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const at = `at ${clockTime(user.lastSeen)}`;
+  if (d.toDateString() === today.toDateString()) return `last seen today ${at}`;
+  if (d.toDateString() === yesterday.toDateString()) return `last seen yesterday ${at}`;
+  if (today - d < 6 * 24 * 3600 * 1000) return `last seen ${d.toLocaleDateString([], { weekday: 'long' })} ${at}`;
+  return `last seen ${d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}`;
+}
+
 /** A unique id. Works on plain http (crypto.randomUUID needs https). */
 export function uuid() {
   const b = crypto.getRandomValues(new Uint8Array(16));

@@ -19,6 +19,11 @@
  */
 
 const DB_KEY = 'mock_db_v1';
+const PRESENCE_KEY = 'mock_presence_v1';
+// A tab counts as connected while it keeps "beating". A tab that crashed
+// (no clean goodbye) stops beating and becomes offline after this long.
+export const HEARTBEAT_MS = 5000;
+const STALE_MS = 3 * HEARTBEAT_MS;
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('mock-chat-server') : null;
 
 /* ---------------- sample data ---------------- */
@@ -114,7 +119,39 @@ export const mockBackend = {
   },
 
   listUsers() {
-    return load().users.map(publicUser);
+    return load().users.map((u) => ({ ...publicUser(u), ...this.presenceOf(u.id) }));
+  },
+
+  /* ---- presence ("online" / "last seen"), like the real server tracks open connections ---- */
+
+  /** A tab of `userId` is connected (called on connect and every HEARTBEAT_MS). */
+  heartbeat(userId, tabId) {
+    const all = loadPresence();
+    const wasOnline = isOnline(all[userId]);
+    all[userId] = all[userId] || { tabs: {}, lastSeen: null };
+    all[userId].tabs[tabId] = Date.now();
+    savePresence(all);
+    if (!wasOnline) broadcast({ type: 'presence', ...this.presenceOf(userId) });
+  },
+
+  /** A tab of `userId` disconnected. If it was the last one → offline, lastSeen = now. */
+  leave(userId, tabId) {
+    const all = loadPresence();
+    const p = all[userId];
+    if (!p?.tabs[tabId]) return;
+    delete p.tabs[tabId];
+    if (!isOnline(p)) p.lastSeen = Date.now();
+    savePresence(all);
+    if (!isOnline(p)) broadcast({ type: 'presence', ...this.presenceOf(userId) });
+  },
+
+  presenceOf(userId) {
+    const p = loadPresence()[userId];
+    if (!p) return { userId, online: false, lastSeen: null };
+    if (isOnline(p)) return { userId, online: true, lastSeen: null };
+    // Crashed tabs: their last beat is when we last saw them.
+    const lastBeat = Math.max(0, ...Object.values(p.tabs));
+    return { userId, online: false, lastSeen: Math.max(p.lastSeen || 0, lastBeat) || null };
   },
 
   listConversations(userId) {
@@ -236,6 +273,20 @@ function nextServerTime(db) {
   db.lastServerTime = Math.max(Date.now(), db.lastServerTime + 1);
   return db.lastServerTime;
 }
+
+function loadPresence() {
+  try {
+    return JSON.parse(localStorage.getItem(PRESENCE_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function savePresence(all) {
+  localStorage.setItem(PRESENCE_KEY, JSON.stringify(all));
+}
+
+const isOnline = (p) => !!p && Object.values(p.tabs).some((beat) => Date.now() - beat < STALE_MS);
 
 function broadcast(frame) {
   channel?.postMessage(frame);

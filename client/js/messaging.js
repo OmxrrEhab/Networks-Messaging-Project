@@ -11,7 +11,9 @@
  *   3. RECEIVE: put pushed messages in the store.
  *   4. RECONNECT: every time we become 'online', ask the server
  *      "what did I miss since serverTime X?" and then flush the outbox.
- *   5. RECEIPTS (WhatsApp ticks): tell the server "delivered" for every
+ *   5. PRESENCE: the server pushes { type:'presence', userId, online, lastSeen }
+ *      whenever someone connects or disconnects (WhatsApp "last seen").
+ *   6. RECEIPTS (WhatsApp ticks): tell the server "delivered" for every
  *      message from others that reached this phone, and "read" for the
  *      ones in the chat that is open on screen.
  *
@@ -30,7 +32,7 @@ import { metrics } from './metrics.js';
 import { uuid, toast } from './ui/dom.js';
 import {
   state, subscribe, addMessage, applyReceipt, setConnection, setOutboxCount,
-  setConversations, upsertConversation,
+  setConversations, upsertConversation, setUsers, setPresence,
 } from './store.js';
 
 const PROTOCOL_KEY = 'chat_protocol';
@@ -111,8 +113,11 @@ function onVisibilityChange() {
 
 async function onOnline() {
   try {
-    // We may have been added to a new group while offline.
-    setConversations(await api.getConversations());
+    // We may have been added to a new group while offline,
+    // and people came and went (online / last seen) while we were away.
+    const [conversations, users] = await Promise.all([api.getConversations(), api.getUsers()]);
+    setConversations(conversations);
+    setUsers(users);
     // Everything stored on the server after the newest message we have.
     const missed = await api.getMissedMessages(state.lastServerTime);
     for (const msg of missed) addMessage({ ...msg, status: 'sent' }, { fromOthers: firstSyncDone });
@@ -136,6 +141,10 @@ function handleFrame(frame) {
     }
     case 'conversation':
       upsertConversation(frame.payload);
+      break;
+    case 'presence':
+      // { userId, online, lastSeen } → "online" / "last seen today at 14:32"
+      setPresence(frame);
       break;
     case 'receipt':
       // Someone got / saw messages → the ticks on them change.

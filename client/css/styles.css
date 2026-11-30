@@ -204,6 +204,7 @@ body[data-screen="chat"] #sidebar { display: none; }
 .panel-header .title { flex: 1; min-width: 0; }
 .panel-header h1 { font-size: 1.35rem; margin: 0; }
 .panel-header h2 { font-size: 1.05rem; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subtitle.online { color: var(--brand); font-weight: 600; }
 .me-name, .subtitle { font-size: 0.8rem; color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-footer { padding: 12px; border-top: 1px solid var(--border); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .section-label { margin: 14px 16px 4px; font-size: 0.8rem; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: 0.04em; }

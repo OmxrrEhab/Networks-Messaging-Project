@@ -14,7 +14,7 @@ const listeners = new Set();
 
 export const state = {
   me: null,                       // { id, username, displayName }
-  users: new Map(),               // userId → user
+  users: new Map(),               // userId → user (+ online, lastSeen from the server)
   conversations: new Map(),       // conversationId → { id, type, name, members[] }
   messages: new Map(),            // conversationId → Map(messageId → message)
   unread: new Map(),              // conversationId → number
@@ -50,6 +50,17 @@ export function setMe(user) {
 
 export function setUsers(list) {
   state.users = new Map(list.map((u) => [u.id, u]));
+  notify();
+}
+
+/**
+ * Someone came online / went offline: { userId, online, lastSeen }.
+ * lastSeen = ms when their last connection closed (null if never seen).
+ */
+export function setPresence({ userId, online, lastSeen }) {
+  const user = state.users.get(userId);
+  if (!user || (user.online === online && user.lastSeen === lastSeen)) return;
+  state.users.set(userId, { ...user, online, lastSeen });
   notify();
 }
 
