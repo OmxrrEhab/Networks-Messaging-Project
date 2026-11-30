@@ -75,6 +75,12 @@ export const api = {
     return http('POST', '/login', { username, password });
   },
 
+  /** Forget this login on the server too (best effort). */
+  logout() {
+    if (isMock()) return Promise.resolve();
+    return http('POST', '/logout').catch(() => {});
+  },
+
   /** Who am I? Used when the app opens with a saved token. */
   me() {
     if (isMock()) return fakeDelay(() => mockBackend.me(token));

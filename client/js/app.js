@@ -123,6 +123,7 @@ async function enterApp(user) {
 }
 
 function logout() {
+  api.logout(); // the server deletes this session token
   stopMessaging();
   setToken(null);
   clearAll();

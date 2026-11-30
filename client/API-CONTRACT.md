@@ -38,6 +38,7 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | server → members | `{ "type": "message", "payload": { ...full stored message } }` |
 | server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
 | server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
+| server → phones | `{ "type": "user", "payload": user }` (someone new registered) |
 | server → phones | `{ "type": "presence", "userId": "...", "online": true \| false, "lastSeen": 1764500000000 \| null }` |
 | phone → server | `{ "type": "receipt", "status": "delivered" \| "read", "conversationId": "...", "messageIds": ["..."] }` (no ack) |
 | server → members | `{ "type": "receipt", "status": "...", "conversationId": "...", "messageIds": ["..."], "userId": "<who got/saw them>" }` |
@@ -79,6 +80,7 @@ Errors: any non-2xx status with body `{ "error": "human readable message" }`.
 | `POST /api/register` | `{ username, password, displayName }` | `{ user, token }` |
 | `POST /api/login` | `{ username, password }` | `{ user, token }` |
 | `GET /api/me` | – | `user` |
+| `POST /api/logout` | – | `{ ok: true }` (deletes this token) |
 | `GET /api/users` | – | `[user]` |
 | `GET /api/conversations` | – | `[conversation]` (only mine) |
 | `POST /api/conversations/private` | `{ userId }` | `conversation` (returns the existing one if it already exists) |

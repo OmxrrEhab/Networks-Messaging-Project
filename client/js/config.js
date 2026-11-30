@@ -9,6 +9,7 @@
  * You can override the mode from the URL:
  *   http://<laptop-ip>:3000/?mock=1   → force mock
  *   http://<laptop-ip>:3000/?live=1   → force live
+ * Pages served by our own server (server/) are live automatically.
  */
 
 const params = new URLSearchParams(location.search);
@@ -16,7 +17,8 @@ const params = new URLSearchParams(location.search);
 function pickMode() {
   if (params.has('mock')) return 'mock';
   if (params.has('live')) return 'live';
-  return 'mock'; // ← change to 'live' once the server is ready
+  if (window.CHAT_SERVER) return 'live'; // set by our server (server/src/server.js) when it serves this page
+  return 'mock'; // opened some other way (e.g. VS Code Live Server) → fake backend
 }
 
 export const CONFIG = {

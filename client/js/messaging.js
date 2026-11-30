@@ -32,7 +32,7 @@ import { metrics } from './metrics.js';
 import { uuid, toast } from './ui/dom.js';
 import {
   state, subscribe, addMessage, applyReceipt, setConnection, setOutboxCount,
-  setConversations, upsertConversation, setUsers, setPresence,
+  setConversations, upsertConversation, setUsers, setPresence, upsertUser,
 } from './store.js';
 
 const PROTOCOL_KEY = 'chat_protocol';
@@ -141,6 +141,10 @@ function handleFrame(frame) {
     }
     case 'conversation':
       upsertConversation(frame.payload);
+      break;
+    case 'user':
+      // someone new registered → they appear in "New chat"
+      upsertUser(frame.payload);
       break;
     case 'presence':
       // { userId, online, lastSeen } → "online" / "last seen today at 14:32"

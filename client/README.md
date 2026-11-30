@@ -21,12 +21,15 @@ Open a **second tab**, log out, log in as `sara` / `1234` → the two tabs can c
 
 > ES modules don't load from `file://`, so always open it through a little web server.
 
-### B. Live mode (real WebSocket / SSE)
-When B's server serves this folder: `http://<laptop-ip>:3000/?live=1` on every phone
-(same Wi-Fi). Set `MODE` in `js/config.js` to `'live'` to make it the default.
+### B. Live mode (real server, real WebSocket / SSE)
+```bash
+cd server && npm install && npm start     # needs Node.js 22.13 or newer
+```
+Open the address it prints (`http://<laptop-ip>:3000`) on every phone on the same Wi-Fi.
+Pages served by the server use live mode automatically. See `../server/README.md`.
 
-`dev/contract-stub-server.js` is a **tiny fake server for testing only** (in-memory, follows
-`API-CONTRACT.md`). It is *not* our real server:
+`dev/contract-stub-server.js` is an older **in-memory test stub** (nothing is saved).
+Prefer the real server; the stub is kept as a minimal example of the contract:
 ```bash
 cd client/dev && npm install && node contract-stub-server.js   # then open /?live=1
 ```

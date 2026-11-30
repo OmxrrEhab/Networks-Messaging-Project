@@ -64,6 +64,11 @@ export function setPresence({ userId, online, lastSeen }) {
   notify();
 }
 
+export function upsertUser(user) {
+  state.users.set(user.id, { ...state.users.get(user.id), ...user });
+  notify();
+}
+
 export function upsertConversation(conv) {
   state.conversations.set(conv.id, conv);
   if (!state.messages.has(conv.id)) state.messages.set(conv.id, new Map());
