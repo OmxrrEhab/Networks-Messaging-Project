@@ -183,6 +183,7 @@ body[data-screen="chat"] #sidebar { display: none; }
 .status-bar .dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; flex-shrink: 0; }
 .status-bar .protocol { opacity: 0.85; font-weight: 500; }
 .status-bar .extra { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.mock-warning { background: #fef3c7; color: #78350f; font-size: 0.78rem; padding: 5px 12px; border-bottom: 1px solid #f59e0b; }
 .status-bar[data-status="online"] { background: var(--ok); color: #042f2e; } /* dark text: white is hard to read on teal/mint */
 .status-bar[data-status="online"] .dot { background: #042f2e; }
 .status-bar[data-status="connecting"] { background: var(--warn); }

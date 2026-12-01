@@ -201,6 +201,8 @@ const server = http.createServer(async (req, res) => {
   if (!file.startsWith(STATIC_DIR)) return json(res, 403, { error: 'No' });
   fs.readFile(file, (err, data) => {
     if (err) return json(res, 404, { error: 'Not found' });
+    // This IS a server → the page must use live mode (otherwise each phone runs its own fake backend).
+    if (path.basename(file) === 'index.html') data = data.toString('utf8').replace('<head>', '<head><script>window.CHAT_SERVER = true;</script>');
     const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
     res.end(data);

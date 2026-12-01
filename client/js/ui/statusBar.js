@@ -7,6 +7,13 @@
  */
 
 import { h, replaceChildren } from './dom.js';
+import { CONFIG } from '../config.js';
+
+// Mock mode = a fake server INSIDE this browser. Tabs of this browser can chat,
+// but another phone or laptop can never see these messages. Say so loudly.
+const MOCK_WARNING =
+  '⚠️ Demo mode: chats stay in this browser only. To chat between devices, run "cd server && npm start" ' +
+  'on the laptop and open the address it prints on every device.';
 
 const TEXT = {
   online: 'Online',
@@ -15,11 +22,12 @@ const TEXT = {
 };
 
 export function createStatusBar() {
-  const el = h('div', { class: 'status-bar', role: 'status', 'aria-live': 'polite' });
+  const bar = h('div', { class: 'status-bar', role: 'status', 'aria-live': 'polite' });
+  const el = h('div', {}, bar, CONFIG.MODE === 'mock' ? h('div', { class: 'mock-warning', role: 'note' }, MOCK_WARNING) : null);
 
   function update(state) {
     const { status, label } = state.connection;
-    el.dataset.status = status;
+    bar.dataset.status = status;
 
     const waiting = state.outboxCount;
     const extra =
@@ -30,7 +38,7 @@ export function createStatusBar() {
           : '';
 
     replaceChildren(
-      el,
+      bar,
       h('span', { class: 'dot' }),
       h('span', {}, TEXT[status] || status),
       status === 'online' && label ? h('span', { class: 'protocol' }, `· ${label}`) : null,

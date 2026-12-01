@@ -58,7 +58,7 @@ export function renderAuth(container, { onLoggedIn }) {
       h('div', { class: 'tabs' }, tabLogin, tabRegister),
       form,
       CONFIG.MODE === 'mock'
-        ? h('p', { class: 'hint' }, 'Mock mode · sample accounts: ali, sara, omar, mona (password 1234). Open a 2nd tab to chat between two users.')
+        ? h('p', { class: 'hint' }, 'Demo mode (no server): chats work only between tabs of THIS browser, not between devices. Sample accounts: ali, sara, omar, mona (password 1234). To chat between devices, run "cd server && npm start" and open the address it prints.')
         : null
     )
   );
