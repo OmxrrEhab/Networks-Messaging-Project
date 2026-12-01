@@ -14,7 +14,7 @@ import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, t
 import { state, conversationTitle, userName, messagesOf, addMessage, notify, deliveryStatus } from '../store.js';
 import { api } from '../api.js';
 import { e2e } from '../e2e.js';
-import { sendText } from '../messaging.js';
+import { sendText, setChatPinned } from '../messaging.js';
 
 export function createChatView({ onBack }) {
   let conversationId = null;
@@ -87,6 +87,13 @@ export function createChatView({ onBack }) {
       h('button', { class: 'icon-btn back', 'aria-label': 'Back to chats', onclick: onBack }, '←'),
       avatar(title, { group: isGroup, size: 38 }),
       h('div', { class: 'title' }, h('h2', {}, title), h('span', { class: `subtitle${presence === 'online' ? ' online' : ''}` }, subtitle)),
+      h('button', {
+        class: `icon-btn${state.pins.has(conv.id) ? ' on' : ''}`,
+        title: state.pins.has(conv.id) ? 'Unpin chat' : 'Pin chat to the top',
+        'aria-label': state.pins.has(conv.id) ? 'Unpin chat' : 'Pin chat',
+        'aria-pressed': String(state.pins.has(conv.id)),
+        onclick: () => setChatPinned(conv.id, !state.pins.has(conv.id)),
+      }, '📌'),
       h('button', {
         class: `icon-btn${locked ? ' on' : ''}`,
         title: locked ? 'Encryption ON' : 'Encryption OFF',

@@ -39,6 +39,7 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
 | server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
 | server → phones | `{ "type": "user", "payload": user }` (someone new registered) |
+| server → phones | `{ "type": "pin", "conversationId": "...", "pinnedAt": 1764500000000 \| null }` (only to that user's own devices) |
 | phone → server | `{ "type": "signal", "to": "<userId>", "data": {...} }` (P2P introduction, see below) |
 | server → phone | `{ "type": "signal", "from": "<userId>", "data": {...} }` (only to `to`, only if they share a chat) |
 | server → phones | `{ "type": "presence", "userId": "...", "online": true \| false, "lastSeen": 1764500000000 \| null }` |
@@ -87,7 +88,8 @@ Errors: any non-2xx status with body `{ "error": "human readable message" }`.
 | `GET /api/me` | – | `user` |
 | `POST /api/logout` | – | `{ ok: true }` (deletes this token) |
 | `GET /api/users` | – | `[user]` |
-| `GET /api/conversations` | – | `[conversation]` (only mine) |
+| `GET /api/conversations` | – | `[conversation]` (only mine, each with MY `pinnedAt`: ms or `null`) |
+| `PUT /api/conversations/:id/pin` | `{ pinned: true \| false }` | `{ conversationId, pinnedAt }` (max 3 pinned → `409`) |
 | `POST /api/conversations/private` | `{ userId }` | `conversation` (returns the existing one if it already exists) |
 | `POST /api/groups` | `{ name, memberIds: [] }` | `conversation` (creator is added automatically) |
 | `GET /api/conversations/:id/messages` | – | `[message]` history of one chat |

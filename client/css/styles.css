@@ -232,6 +232,8 @@ body[data-screen="chat"] #sidebar { display: none; }
 }
 .chat-row:hover, .chat-row:focus-visible { background: var(--bg); outline: none; }
 .chat-row.active { background: var(--brand-soft); }
+.chat-row { -webkit-touch-callout: none; user-select: none; } /* long-press opens OUR pin menu, not the browser's */
+.pin-mark { font-size: 0.8rem; flex-shrink: 0; }
 .row-main { flex: 1; min-width: 0; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
 .row-top, .row-bottom { display: flex; align-items: center; gap: 8px; }
 .row-title { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

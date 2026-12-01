@@ -107,6 +107,12 @@ export const api = {
     return http('POST', '/groups', { name, memberIds });
   },
 
+  /** Pin / unpin a chat for me → { conversationId, pinnedAt } */
+  setPinned(conversationId, pinned) {
+    if (isMock()) return fakeDelay(() => mockBackend.setPinned(token, conversationId, pinned));
+    return http('PUT', `/conversations/${encodeURIComponent(conversationId)}/pin`, { pinned });
+  },
+
   getMessages(conversationId) {
     if (isMock()) return fakeDelay(() => mockBackend.getMessages(token, conversationId));
     return http('GET', `/conversations/${encodeURIComponent(conversationId)}/messages`);

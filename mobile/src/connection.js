@@ -18,7 +18,7 @@ import { api, getBaseUrl, getToken } from './api';
 import { recordRtt } from './metrics';
 import {
   state, subscribe, notify, addMessage, applyReceipt, setUsers, setPresence,
-  upsertConversation, setConnection, setOutboxCount,
+  upsertConversation, setConnection, setOutboxCount, setPinLocal,
 } from './store';
 
 const ACK_TIMEOUT_MS = 5000;
@@ -164,6 +164,9 @@ function handleFrame(frame) {
     case 'presence':
       setPresence(frame);
       return;
+    case 'pin':
+      setPinLocal(frame.conversationId, frame.pinnedAt); // pinned on my other device
+      return;
     case 'user':
       state.users.set(frame.payload.id, frame.payload);
       notify();
@@ -279,6 +282,20 @@ function sendDueReceipts() {
         setTimeout(() => messageIds.forEach((id) => receiptsInFlight.delete(`${status}:${id}`)), 5000);
       }
     }
+  }
+}
+
+/** Pin / unpin a chat (max 3). Shown at once; undone if the server refuses. Returns an error message or null. */
+export async function setChatPinned(conversationId, pinned) {
+  const before = state.pins.get(conversationId) ?? null;
+  setPinLocal(conversationId, pinned ? before || Date.now() : null);
+  try {
+    const { pinnedAt } = await api.setPinned(conversationId, pinned);
+    setPinLocal(conversationId, pinnedAt);
+    return null;
+  } catch (err) {
+    setPinLocal(conversationId, before);
+    return err.message;
   }
 }
 

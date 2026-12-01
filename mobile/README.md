@@ -29,7 +29,7 @@ allow Node through the Windows firewall, or try `npx expo start --tunnel`.
 | Feature | Where |
 |---|---|
 | Login / register, session saved on the phone | `App.js`, `src/screens/LoginScreen.js` |
-| Chat list with unread badges and ticks, "new chat" picker | `src/screens/ChatsScreen.js` |
+| Chat list with unread badges and ticks, "new chat" picker, long-press to pin (📌, max 3) | `src/screens/ChatsScreen.js` |
 | Chat: bubbles, ✓ / ✓✓ / blue ✓✓, "online" / "last seen", group sender names | `src/screens/ChatScreen.js` |
 | WebSocket, reconnect back-off, offline outbox (saved), missed-message sync, receipts | `src/connection.js` |
 | Light "Ocean calm" / dark "Midnight", following the phone's setting | `src/theme.js` |

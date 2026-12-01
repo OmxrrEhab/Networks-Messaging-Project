@@ -12,6 +12,7 @@
  *   messages       message_id (PK = no duplicates), conversation_id, sender…, text,
  *                  encrypted, nonce, sent_at, server_time, receipt_time
  *   receipts       message_id, user_id, delivered_at, read_at   (WhatsApp ticks)
+ *   pins           user_id, conversation_id, pinned_at          (chats pinned to the top, per user)
  *
  * The rest of the server only calls the functions exported at the bottom.
  */
@@ -75,7 +76,15 @@ db.exec(`
     read_at      INTEGER,
     PRIMARY KEY (message_id, user_id)
   );
+  CREATE TABLE IF NOT EXISTS pins (
+    user_id         TEXT NOT NULL REFERENCES users(id),
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    pinned_at       INTEGER NOT NULL,
+    PRIMARY KEY (user_id, conversation_id)
+  );
 `);
+
+const MAX_PINS = 3; // like WhatsApp
 
 /* ---------------- helpers ---------------- */
 
@@ -189,10 +198,29 @@ function getConversation(id) {
   return toConversation(db.prepare('SELECT * FROM conversations WHERE id = ?').get(id));
 }
 
+/** My chats. `pinnedAt` is MY pin (each user pins their own chats), or null. */
 function conversationsOf(userId) {
-  return db.prepare(
-    'SELECT c.* FROM conversations c JOIN members m ON m.conversation_id = c.id WHERE m.user_id = ? ORDER BY c.created_at'
-  ).all(userId).map(toConversation);
+  return db.prepare(`
+    SELECT c.*, p.pinned_at FROM conversations c
+    JOIN members m ON m.conversation_id = c.id AND m.user_id = ?
+    LEFT JOIN pins p ON p.conversation_id = c.id AND p.user_id = m.user_id
+    ORDER BY c.created_at`).all(userId).map((row) => ({ ...toConversation(row), pinnedAt: row.pinned_at ?? null }));
+}
+
+/** Pin / unpin a chat for this user. Returns the new pinnedAt (or null). */
+function setPinned(userId, conversationId, pinned) {
+  if (!isMember(conversationId, userId)) throw new ClientError(403, 'Not a member of this chat');
+  if (!pinned) {
+    db.prepare('DELETE FROM pins WHERE user_id = ? AND conversation_id = ?').run(userId, conversationId);
+    return null;
+  }
+  const existing = db.prepare('SELECT pinned_at FROM pins WHERE user_id = ? AND conversation_id = ?').get(userId, conversationId);
+  if (existing) return existing.pinned_at;
+  const count = db.prepare('SELECT COUNT(*) AS n FROM pins WHERE user_id = ?').get(userId).n;
+  if (count >= MAX_PINS) throw new ClientError(409, `You can only pin ${MAX_PINS} chats`);
+  const pinnedAt = Date.now();
+  db.prepare('INSERT INTO pins (user_id, conversation_id, pinned_at) VALUES (?, ?, ?)').run(userId, conversationId, pinnedAt);
+  return pinnedAt;
 }
 
 function isMember(conversationId, userId) {
@@ -350,7 +378,7 @@ function storeReceipt(userId, conversationId, messageIds, status) {
 module.exports = {
   ClientError,
   register, login, logout, userFromToken, listUsers, getUser, setLastSeen,
-  getConversation, conversationsOf, isMember, getOrCreatePrivate, createGroup, contactsOf,
+  getConversation, conversationsOf, setPinned, isMember, getOrCreatePrivate, createGroup, contactsOf,
   storeMessage, messagesOf, missedSince, storeReceipt,
   DB_FILE,
 };

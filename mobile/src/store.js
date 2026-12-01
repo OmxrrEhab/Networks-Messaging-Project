@@ -19,6 +19,7 @@ export const state = {
   activeConversationId: null,
   lastServerTime: 0,
   outboxCount: 0,
+  pins: new Map(),           // conversationId → pinnedAt (my pinned chats, saved on the server)
 };
 
 let scheduled = false;
@@ -56,8 +57,15 @@ export function setPresence({ userId, online, lastSeen }) {
 }
 
 export function upsertConversation(conv) {
+  if ('pinnedAt' in conv) setPinLocal(conv.id, conv.pinnedAt); // only MY chat list carries pinnedAt
   state.conversations.set(conv.id, conv);
   if (!state.messages.has(conv.id)) state.messages.set(conv.id, new Map());
+  notify();
+}
+
+export function setPinLocal(conversationId, pinnedAt) {
+  if (pinnedAt) state.pins.set(conversationId, pinnedAt);
+  else state.pins.delete(conversationId);
   notify();
 }
 
@@ -151,6 +159,7 @@ export function clearAll() {
   state.conversations.clear();
   state.messages.clear();
   state.unread.clear();
+  state.pins.clear();
   state.activeConversationId = null;
   state.lastServerTime = 0;
   state.outboxCount = 0;

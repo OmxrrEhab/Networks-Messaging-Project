@@ -1,7 +1,8 @@
-/** Chat list (newest first) + "new chat" people picker. */
+/** Chat list (pinned first, then newest) + "new chat" people picker. Long-press a chat to pin it. */
 
 import { useState } from 'react';
-import { View, Text, FlatList, Pressable, Modal, StyleSheet } from 'react-native';
+import { View, Text, FlatList, Pressable, Modal, Alert, StyleSheet } from 'react-native';
+import { setChatPinned } from '../connection';
 import { useTheme } from '../theme';
 import { useStore, conversationTitle, lastMessageOf, deliveryStatus } from '../store';
 import { Avatar, Header, HeaderButton, Tick } from '../components';
@@ -13,10 +14,24 @@ export default function ChatsScreen({ onOpen, onNewChat, onStats, onLogout }) {
   const [picking, setPicking] = useState(false);
 
   const rows = [...s.conversations.values()]
-    .map((conv) => ({ conv, last: lastMessageOf(conv.id) }))
-    .sort((a, b) => (b.last?.serverTime ?? b.last?.sentAt ?? b.conv.createdAt ?? 0) - (a.last?.serverTime ?? a.last?.sentAt ?? a.conv.createdAt ?? 0));
+    .map((conv) => ({ conv, last: lastMessageOf(conv.id), pinnedAt: s.pins.get(conv.id) || 0 }))
+    .sort((a, b) => (b.pinnedAt - a.pinnedAt) || (b.last?.serverTime ?? b.last?.sentAt ?? b.conv.createdAt ?? 0) - (a.last?.serverTime ?? a.last?.sentAt ?? a.conv.createdAt ?? 0));
 
   const people = [...s.users.values()].filter((u) => u.id !== s.me?.id);
+
+  function pinMenu(conv, title) {
+    const pinned = s.pins.has(conv.id);
+    Alert.alert(title, pinned ? 'This chat is pinned to the top.' : 'Keep this chat at the top of the list (up to 3).', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: pinned ? 'Unpin chat' : '📌 Pin chat',
+        onPress: async () => {
+          const error = await setChatPinned(conv.id, !pinned);
+          if (error) Alert.alert('Could not pin', error);
+        },
+      },
+    ]);
+  }
 
   return (
     <View style={{ flex: 1, backgroundColor: t.panel }}>
@@ -33,13 +48,15 @@ export default function ChatsScreen({ onOpen, onNewChat, onStats, onLogout }) {
         data={rows}
         keyExtractor={(r) => r.conv.id}
         ListEmptyComponent={<Text style={[styles.empty, { color: t.muted }]}>No chats yet — tap ✏️ to start one</Text>}
-        renderItem={({ item: { conv, last } }) => {
+        renderItem={({ item: { conv, last, pinnedAt } }) => {
           const title = conversationTitle(conv);
           const unread = s.unread.get(conv.id) || 0;
           const mine = last && last.senderId === s.me?.id;
           const preview = !last ? 'No messages yet' : last.encrypted ? '🔒 Encrypted message' : last.text;
           return (
-            <Pressable onPress={() => onOpen(conv.id)} style={({ pressed }) => [styles.row, pressed && { backgroundColor: t.bg }]}>
+            <Pressable onPress={() => onOpen(conv.id)} onLongPress={() => pinMenu(conv, title)}
+              accessibilityLabel={pinnedAt ? `${title}, pinned` : title}
+              accessibilityHint="Long-press to pin or unpin" style={({ pressed }) => [styles.row, pressed && { backgroundColor: t.bg }]}>
               <Avatar name={title} group={conv.type === 'group'} />
               <View style={[styles.rowMain, { borderBottomColor: t.border }]}>
                 <View style={styles.rowTop}>
@@ -51,6 +68,7 @@ export default function ChatsScreen({ onOpen, onNewChat, onStats, onLogout }) {
                     {mine ? <Tick status={deliveryStatus(last)} /> : null}
                     <Text numberOfLines={1} style={{ flex: 1, color: t.muted }}>{preview}</Text>
                   </View>
+                  {pinnedAt ? <Text style={{ fontSize: 12 }}>📌</Text> : null}
                   {unread ? <View style={[styles.badge, { backgroundColor: t.brand }]}><Text style={styles.badgeText}>{unread > 99 ? '99+' : unread}</Text></View> : null}
                 </View>
               </View>

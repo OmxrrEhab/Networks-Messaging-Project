@@ -23,6 +23,7 @@ export const state = {
   outboxCount: 0,                 // messages waiting to be sent
   lastServerTime: 0,              // newest serverTime we have seen (for "what did I miss?")
   p2p: new Map(),                 // userId → 'connecting' | 'open'  (direct WebRTC link)
+  pins: new Map(),                // conversationId → pinnedAt (MY pinned chats, saved on the server)
 };
 
 export function subscribe(fn) {
@@ -71,6 +72,9 @@ export function upsertUser(user) {
 }
 
 export function upsertConversation(conv) {
+  // pinnedAt is per user: only the server's list for ME has it. A 'conversation'
+  // push (e.g. someone renamed a group) doesn't, and must not unpin the chat.
+  if ('pinnedAt' in conv) setPinLocal(conv.id, conv.pinnedAt);
   state.conversations.set(conv.id, conv);
   if (!state.messages.has(conv.id)) state.messages.set(conv.id, new Map());
   notify();
@@ -78,6 +82,13 @@ export function upsertConversation(conv) {
 
 export function setConversations(list) {
   list.forEach(upsertConversation);
+}
+
+/** Pin (pinnedAt = ms) or unpin (null) a chat on this phone's screen. */
+export function setPinLocal(conversationId, pinnedAt) {
+  if (pinnedAt) state.pins.set(conversationId, pinnedAt);
+  else state.pins.delete(conversationId);
+  notify();
 }
 
 /** Name to show: group name, or the OTHER person's name for a private chat. */
@@ -220,6 +231,7 @@ export function clearAll() {
   state.messages.clear();
   state.unread.clear();
   state.p2p.clear();
+  state.pins.clear();
   state.activeConversationId = null;
   state.lastServerTime = 0;
   state.outboxCount = 0;

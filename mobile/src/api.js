@@ -56,5 +56,6 @@ export const api = {
   conversations: () => http('GET', '/conversations'),
   messages: (conversationId) => http('GET', `/conversations/${encodeURIComponent(conversationId)}/messages`),
   missed: (since) => http('GET', `/messages/missed?since=${since || 0}`),
+  setPinned: (conversationId, pinned) => http('PUT', `/conversations/${encodeURIComponent(conversationId)}/pin`, { pinned }),
   createPrivate: (userId) => http('POST', '/conversations/private', { userId }),
 };

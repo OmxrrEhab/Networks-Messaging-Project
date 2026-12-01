@@ -40,6 +40,7 @@ export class MockTransport extends BaseTransport {
         if (frame.type === 'message' && !this.isMember(frame.payload.conversationId)) return;
         if (frame.type === 'receipt' && !this.isMember(frame.conversationId)) return;
         if (frame.type === 'signal' && frame.to !== this.token) return;
+        if (frame.type === 'pin' && frame.userId !== this.token) return;
         if (frame.type === 'conversation' && !frame.payload.members.includes(this.token)) return;
         this.receive(frame);
       });

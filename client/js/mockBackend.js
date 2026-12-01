@@ -155,7 +155,29 @@ export const mockBackend = {
   },
 
   listConversations(userId) {
-    return load().conversations.filter((c) => c.members.includes(userId));
+    const db = load();
+    const pins = db.pins?.[userId] || {};
+    return db.conversations
+      .filter((c) => c.members.includes(userId))
+      .map((c) => ({ ...c, pinnedAt: pins[c.id] ?? null }));
+  },
+
+  /** Pin / unpin a chat for this user (max 3, like WhatsApp). Same rules as the real server. */
+  setPinned(userId, conversationId, pinned) {
+    const db = load();
+    const conv = db.conversations.find((c) => c.id === conversationId);
+    if (!conv || !conv.members.includes(userId)) fail('Not a member of this chat');
+    db.pins = db.pins || {};
+    const mine = (db.pins[userId] = db.pins[userId] || {});
+    if (!pinned) delete mine[conversationId];
+    else if (!mine[conversationId]) {
+      if (Object.keys(mine).length >= 3) fail('You can only pin 3 chats');
+      mine[conversationId] = Date.now();
+    }
+    save(db);
+    const pinnedAt = mine[conversationId] ?? null;
+    broadcast({ type: 'pin', userId, conversationId, pinnedAt }); // my other tabs
+    return { conversationId, pinnedAt };
   },
 
   createPrivate(userId, otherUserId) {

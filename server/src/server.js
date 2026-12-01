@@ -198,6 +198,16 @@ async function api(req, res, url, me) {
       return json(res, 200, statsSnapshot());
   }
 
+  // Pin / unpin a chat (per user). The user's OTHER devices get a 'pin' frame.
+  const pin = url.pathname.match(/^\/api\/conversations\/([^/]+)\/pin$/);
+  if (pin && req.method === 'PUT') {
+    const conversationId = decodeURIComponent(pin[1]);
+    const { pinned } = await readBody(req);
+    const pinnedAt = db.setPinned(me.id, conversationId, !!pinned);
+    pushTo([me.id], { type: 'pin', conversationId, pinnedAt });
+    return json(res, 200, { conversationId, pinnedAt });
+  }
+
   const history = url.pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/);
   if (history && req.method === 'GET') {
     const id = decodeURIComponent(history[1]);

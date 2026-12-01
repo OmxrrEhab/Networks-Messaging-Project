@@ -33,7 +33,7 @@ import * as p2p from './p2p.js';
 import { uuid, toast } from './ui/dom.js';
 import {
   state, subscribe, addMessage, applyReceipt, setConnection, setOutboxCount,
-  setConversations, upsertConversation, setUsers, setPresence, upsertUser, setP2pState,
+  setConversations, upsertConversation, setUsers, setPresence, upsertUser, setP2pState, setPinLocal,
 } from './store.js';
 
 const PROTOCOL_KEY = 'chat_protocol';
@@ -164,6 +164,10 @@ function handleFrame(frame) {
       // someone new registered → they appear in "New chat"
       upsertUser(frame.payload);
       break;
+    case 'pin':
+      // I pinned / unpinned a chat on another device
+      setPinLocal(frame.conversationId, frame.pinnedAt);
+      break;
     case 'signal':
       // P2P introduction (offer / answer / addresses) relayed by the server
       p2p.handleSignal(frame);
@@ -261,6 +265,21 @@ async function flushOutbox() {
   } finally {
     flushing = false;
     setOutboxCount(outbox.length);
+  }
+}
+
+/* ---------------- pinned chats ---------------- */
+
+/** Pin / unpin a chat. Shown at once; undone if the server says no (e.g. already 3 pinned). */
+export async function setChatPinned(conversationId, pinned) {
+  const before = state.pins.get(conversationId) ?? null;
+  setPinLocal(conversationId, pinned ? before || Date.now() : null);
+  try {
+    const { pinnedAt } = await api.setPinned(conversationId, pinned);
+    setPinLocal(conversationId, pinnedAt);
+  } catch (err) {
+    setPinLocal(conversationId, before);
+    toast(err.message);
   }
 }
 

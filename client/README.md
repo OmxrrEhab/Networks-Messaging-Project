@@ -118,6 +118,10 @@ Direct messages are kept only on the two phones (localStorage), not in the serve
 RTT is recorded as protocol `p2p`, so Settings → Performance compares P2P with WebSocket and SSE.
 LAN only (no STUN/TURN). It works between two tabs in mock mode too.
 
+**Pinned chats**: tap 📌 in a chat's header, or long-press (phone) / right-click (laptop) a chat in the
+list. Up to 3 pinned chats stay at the top, most recently pinned first. Pins are per user, saved on the
+server (`PUT /api/conversations/:id/pin`) and pushed to your other devices as a `pin` frame.
+
 **Metrics** (Settings): RTT from Send → ack, grouped by protocol / private-vs-group /
 encrypted-vs-plain, plus encrypt/decrypt time. "Download CSV" for graphs in the report.
 

@@ -122,3 +122,38 @@ test('register, chat over both protocols, receipts, presence, persistence', asyn
     await stopServer(server);
   }
 });
+
+test('pinned chats: per user, max 3, pushed to my other devices, saved', async () => {
+  const server = await startServer();
+  try {
+    const reg = (u) => call('POST', '/api/register', null, { username: u, password: 'pw1234', displayName: u });
+    const me = await reg('pinme');
+    const others = await Promise.all(['pal1', 'pal2', 'pal3', 'pal4'].map(reg));
+    const T = me.body.token;
+    const convs = [];
+    for (const o of others) convs.push((await call('POST', '/api/conversations/private', T, { userId: o.body.user.id })).body);
+
+    const myOtherPhone = await openWs(T);
+    const pin = (id, pinned, token = T) => call('PUT', `/api/conversations/${id}/pin`, token, { pinned });
+    for (const c of convs.slice(0, 3)) assert.equal((await pin(c.id, true)).status, 200);
+    assert.equal((await pin(convs[3].id, true)).status, 409); // 4th refused
+    assert.equal((await pin(convs[0].id, true)).status, 200); // pinning again is fine
+    assert.equal((await pin('nope', true)).status, 403);
+
+    await wait(100);
+    assert.equal(myOtherPhone.frames.filter((f) => f.type === 'pin' && f.pinnedAt).length, 4);
+
+    // per user: the other person does NOT see it pinned
+    const theirs = (await call('GET', '/api/conversations', others[0].body.token)).body;
+    assert.equal(theirs[0].pinnedAt, null);
+
+    // unpin → frees a slot
+    assert.equal((await pin(convs[1].id, false)).body.pinnedAt, null);
+    assert.equal((await pin(convs[3].id, true)).status, 200);
+    const mine = (await call('GET', '/api/conversations', T)).body;
+    assert.deepEqual(mine.filter((c) => c.pinnedAt).map((c) => c.id).sort(), [convs[0].id, convs[2].id, convs[3].id].sort());
+    myOtherPhone.close();
+  } finally {
+    await stopServer(server);
+  }
+});
