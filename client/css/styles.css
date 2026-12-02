@@ -368,3 +368,58 @@ body[data-screen="chat"] #sidebar { display: none; }
   animation: toast-in 0.2s ease-out;
 }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 10px); } }
+
+/* =========================================================
+   Motion: small fades so things don't just "jump" in.
+   Everything here is switched off for people who ask their
+   phone for less motion (prefers-reduced-motion).
+   ========================================================= */
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --fade-fast: 160ms;
+  --fade: 240ms;
+}
+
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-up { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pop-in  { from { opacity: 0; transform: scale(0.96); } }
+@keyframes fade-out { to { opacity: 0; } }
+
+/* a screen / panel that was just shown (chat opened, Settings, New chat…) */
+.fade-in { animation: fade-in var(--fade) var(--ease-out); }
+
+/* only NEW messages (chatView.js adds .enter once per message) */
+.bubble-row.enter { animation: fade-up var(--fade) var(--ease-out); }
+.bubble-row.mine.enter { transform-origin: bottom right; }
+.bubble-row.theirs.enter { transform-origin: bottom left; }
+
+/* ticks fade when they change ✓ → ✓✓ → blue */
+.tick { transition: color var(--fade) ease; }
+
+/* pop-ups */
+.modal-backdrop { animation: fade-in var(--fade-fast) ease-out; }
+.modal { animation: pop-in var(--fade) var(--ease-out); }
+.modal-backdrop.closing { animation: fade-out var(--fade-fast) ease-in forwards; pointer-events: none; }
+.toast.leaving { animation: fade-out var(--fade) ease-in forwards; }
+
+/* buttons and rows respond softly */
+.btn, .icon-btn, .chip, .chat-row, .send-btn, .tab {
+  transition: background-color var(--fade-fast) ease, color var(--fade-fast) ease,
+              border-color var(--fade-fast) ease, transform 120ms ease, opacity var(--fade-fast) ease;
+}
+.send-btn:active, .btn:active, .icon-btn:active { transform: scale(0.94); }
+.badge { animation: pop-in var(--fade) var(--ease-out); }
+.p2p-chip, .subtitle { transition: color var(--fade) ease; }
+
+/* light ↔ dark: colours cross-fade instead of flashing (theme.js adds this class for a moment) */
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after {
+  transition: background-color 300ms ease, color 300ms ease, border-color 300ms ease, fill 300ms ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

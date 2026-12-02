@@ -16,8 +16,16 @@ export function getTheme() {
   return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+let switchTimer = null;
+
 export function setTheme(theme) {
   localStorage.setItem(KEY, theme);
+  // Cross-fade the colours for a moment (styles.css: html.theme-switching), then stop,
+  // so normal use isn't slowed down by transitions on every element.
+  const root = document.documentElement;
+  root.classList.add('theme-switching');
+  clearTimeout(switchTimer);
+  switchTimer = setTimeout(() => root.classList.remove('theme-switching'), 350);
   applyTheme(theme);
 }
 

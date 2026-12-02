@@ -108,8 +108,31 @@ export function uuid() {
 
 /* ---------- a simple pop-up (modal) ---------- */
 
+/**
+ * Play the fade-in animation on an element again (e.g. a panel shown a 2nd time).
+ * Removing the class, forcing a layout, then adding it back restarts the CSS animation.
+ */
+export function fadeIn(el) {
+  el.classList.remove('fade-in');
+  void el.offsetWidth; // forces the browser to notice the class was removed
+  el.classList.add('fade-in');
+}
+
+/** Remove an element after its fade-out animation (or right away if there is none). */
+function removeAfterFade(el, className) {
+  el.classList.add(className);
+  const done = () => el.remove();
+  el.addEventListener('animationend', done, { once: true });
+  setTimeout(done, 400); // safety net: reduced motion / animation never ran
+}
+
 export function openModal({ title, body, actions = [] }) {
-  const close = () => backdrop.remove();
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    removeAfterFade(backdrop, 'closing');
+  };
   const backdrop = h(
     'div',
     { class: 'modal-backdrop', onclick: (e) => e.target === backdrop && close() },
@@ -136,7 +159,7 @@ export function openModal({ title, body, actions = [] }) {
 export function toast(text) {
   const el = h('div', { class: 'toast' }, text);
   document.body.append(el);
-  setTimeout(() => el.remove(), 2600);
+  setTimeout(() => removeAfterFade(el, 'leaving'), 2400);
 }
 
 /* ---------- WhatsApp-style ticks on my messages ---------- */

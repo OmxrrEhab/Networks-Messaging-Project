@@ -10,7 +10,7 @@
  * but the text box is created once, so what you are typing is never lost.
  */
 
-import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, tick, lastSeenText } from './dom.js';
+import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, tick, lastSeenText, fadeIn } from './dom.js';
 import { state, conversationTitle, userName, messagesOf, addMessage, notify, deliveryStatus } from '../store.js';
 import { api } from '../api.js';
 import { e2e } from '../e2e.js';
@@ -19,6 +19,14 @@ import { sendText, setChatPinned } from '../messaging.js';
 export function createChatView({ onBack }) {
   let conversationId = null;
   let lastRenderedCount = 0;
+  // Every redraw rebuilds the bubbles, so a plain CSS animation would replay on
+  // ALL of them. We remember WHEN each message first appeared: only new ones get
+  // the fade (.enter), and a redraw in the middle of it (e.g. the ack arriving
+  // 30 ms later) continues the fade where it was instead of restarting or cutting it.
+  let firstSeen = new Map(); // messageId → time it first appeared on screen
+  let openedAt = 0;
+  const HISTORY_GRACE_MS = 800; // history arriving right after a chat opens doesn't count as new
+  const FADE_MS = 240;          // same as --fade in styles.css
 
   const header = h('header', { class: 'panel-header chat-header' });
   const list = h('div', { class: 'messages', role: 'log', 'aria-live': 'polite' });
@@ -57,6 +65,9 @@ export function createChatView({ onBack }) {
   async function show(id) {
     conversationId = id;
     lastRenderedCount = 0;
+    firstSeen = new Map();
+    openedAt = Date.now(); // the history appears with the chat's own fade, not bubble by bubble
+    fadeIn(list);
     input.value = '';
     update();
     if (window.matchMedia('(min-width: 800px)').matches) input.focus();
@@ -135,9 +146,19 @@ export function createChatView({ onBack }) {
       );
     }
 
+    const now = Date.now();
+    if (!firstSeen.has(msg.messageId)) {
+      // history right after opening the chat: mark as "long ago" → no fade
+      firstSeen.set(msg.messageId, now - openedAt > HISTORY_GRACE_MS ? now : 0);
+    }
+    const age = now - firstSeen.get(msg.messageId);
+    const fading = age < FADE_MS;
     return h(
       'div',
-      { class: `bubble-row ${mine ? 'mine' : 'theirs'}${sameSenderAsPrev ? ' grouped' : ''}` },
+      {
+        class: `bubble-row ${mine ? 'mine' : 'theirs'}${sameSenderAsPrev ? ' grouped' : ''}${fading ? ' enter' : ''}`,
+        style: fading && age > 0 ? `animation-delay:-${age}ms` : undefined, // resume, don't restart
+      },
       h(
         'div',
         { class: 'bubble' },

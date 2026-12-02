@@ -14,7 +14,7 @@ import { CONFIG } from './config.js';
 import { api, getToken, setToken } from './api.js';
 import { state, subscribe, setMe, setUsers, setConversations, openConversation, clearAll } from './store.js';
 import { startMessaging, stopMessaging } from './messaging.js';
-import { h, replaceChildren } from './ui/dom.js';
+import { h, replaceChildren, fadeIn } from './ui/dom.js';
 import { renderAuth } from './ui/authView.js';
 import { createStatusBar } from './ui/statusBar.js';
 import { createChatListView } from './ui/chatListView.js';
@@ -67,12 +67,14 @@ function showPanel(name) {
   currentPanel = name;
   replaceChildren(sidebar, views[name].el);
   views[name].update(state);
+  fadeIn(views[name].el);
   document.body.dataset.screen = 'side';
 }
 
 function openChat(conversationId) {
   openConversation(conversationId); // also clears its unread count
   replaceChildren(main, chatView.el);
+  fadeIn(chatView.el);
   chatView.show(conversationId);
   document.body.dataset.screen = 'chat';
   history.pushState({ chat: conversationId }, ''); // phone "back" button closes the chat
@@ -81,6 +83,7 @@ function openChat(conversationId) {
 function closeChat() {
   openConversation(null);
   replaceChildren(main, emptyMain);
+  fadeIn(emptyMain);
   document.body.dataset.screen = 'side';
 }
 
@@ -104,6 +107,7 @@ const totalUnread = (s) => [...s.unread.values()].reduce((a, b) => a + b, 0);
 function showAuth() {
   appRoot.hidden = true;
   authRoot.hidden = false;
+  fadeIn(authRoot);
   renderAuth(authRoot, { onLoggedIn: ({ user, token }) => { setToken(token); enterApp(user); } });
 }
 
@@ -111,6 +115,7 @@ async function enterApp(user, { fromSavedLogin = false } = {}) {
   setMe(user);
   authRoot.hidden = true;
   appRoot.hidden = false;
+  fadeIn(appRoot);
   showPanel('list');
   closeChat();
   try {
