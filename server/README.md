@@ -16,8 +16,14 @@ npm start          # → prints http://<laptop-ip>:3000
 npm test           # end-to-end test (both protocols + restart)
 ```
 
+It also serves **`https://<laptop-ip>:3443`** with a self-signed certificate (made by `src/tls.js`, saved in
+`data/tls/`). Phones only allow the microphone (**voice messages**) on https pages. Each phone shows a one-time
+"not private" warning: tap Advanced → Proceed. The connection is still encrypted (TLS); the browser just
+can't verify who signed the certificate. Allow Node through the Windows firewall for port 3443 too.
+
 Needs **Node.js 22.13+** (SQLite is built in as `node:sqlite`, so there's nothing to compile).
-Options (environment variables): `PORT` (default 3000), `DB_FILE` (default `data/chat.db`).
+Options (environment variables): `PORT` (default 3000), `HTTPS_PORT` (default 3443, `off` to disable),
+`DB_FILE` (default `data/chat.db`), `TLS_DIR` (default `data/tls`).
 To start from an empty database, stop the server and delete the `data/` folder.
 
 ## What is where
@@ -25,6 +31,7 @@ To start from an empty database, stop the server and delete the `data/` folder.
 | File | Job |
 |---|---|
 | `src/db.js` | All SQL: tables, register/login (scrypt password hashes), chats, messages, receipts |
+| `src/tls.js` | Self-signed HTTPS certificate for the laptop's LAN IPs (re-made if the IP changes) |
 | `src/server.js` | REST API, WebSocket (`/ws`), SSE (`/sse` + `POST /api/send`), presence, static files |
 | `bench/udp-tcp.js` | UDP vs TCP benchmark (advanced option), see [`bench/README.md`](bench/README.md) |
 | `test/server.test.js` | Starts the server on a temp DB, chats over both protocols, restarts, checks history |

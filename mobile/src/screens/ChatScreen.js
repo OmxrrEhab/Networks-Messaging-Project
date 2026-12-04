@@ -7,6 +7,7 @@ import { useStore, messagesOf, conversationTitle, deliveryStatus } from '../stor
 import { sendText, loadHistory } from '../connection';
 import { Avatar, Header, Tick } from '../components';
 import { clockTime, lastSeenText, avatarColor } from '../format';
+import { VoiceBubble } from '../voice';
 
 export default function ChatScreen({ conversationId, onBack }) {
   const t = useTheme();
@@ -65,9 +66,11 @@ export default function ChatScreen({ conversationId, onBack }) {
                 ? { backgroundColor: t.mine, borderBottomRightRadius: 4 }
                 : { backgroundColor: t.theirs, borderBottomLeftRadius: 4 }]}>
                 {showName ? <Text style={{ fontWeight: '700', fontSize: 13, color: avatarColor(m.senderName || '') }}>{m.senderName}</Text> : null}
-                <Text style={{ fontSize: 16, color: mine ? t.mineText : t.text, fontStyle: m.encrypted ? 'italic' : 'normal' }}>
-                  {m.encrypted ? '🔒 Encrypted message (open it in the web app)' : m.text}
-                </Text>
+                {m.kind === 'voice' ? <VoiceBubble msg={m} mine={mine} /> : (
+                  <Text style={{ fontSize: 16, color: mine ? t.mineText : t.text, fontStyle: m.encrypted ? 'italic' : 'normal' }}>
+                    {m.encrypted ? '🔒 Encrypted message (open it in the web app)' : m.text}
+                  </Text>
+                )}
                 <View style={styles.meta}>
                   <Text style={{ fontSize: 11, color: mine ? 'rgba(255,255,255,0.75)' : t.muted }}>{clockTime(m.sentAt)}</Text>
                   {mine ? <Tick status={deliveryStatus(m)} onBubble /> : null}

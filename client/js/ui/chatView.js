@@ -5,6 +5,7 @@
  *   │ messages (mine on the right, others on the left;
  *   │           in groups we also show WHO wrote each message)
  *   └ composer: text box + Send   (Enter = send, Shift+Enter = new line)
+ *               🎤 when the box is empty → recording bar: 🗑 cancel · ● 0:07 · ➤ send
  *
  * The header and the message list are re-drawn on every store change,
  * but the text box is created once, so what you are typing is never lost.
@@ -14,7 +15,8 @@ import { h, replaceChildren, avatar, avatarColor, clockTime, openModal, toast, t
 import { state, conversationTitle, userName, messagesOf, addMessage, notify, deliveryStatus } from '../store.js';
 import { api } from '../api.js';
 import { e2e } from '../e2e.js';
-import { sendText, setChatPinned } from '../messaging.js';
+import { sendText, sendVoice, setChatPinned } from '../messaging.js';
+import { canRecord, secureUrl, startRecording, formatDuration, voicePlayer, MAX_VOICE_MS } from '../voice.js';
 
 export function createChatView({ onBack }) {
   let conversationId = null;
@@ -40,11 +42,24 @@ export function createChatView({ onBack }) {
         send();
       }
     },
-    oninput: autoGrow,
+    oninput: () => {
+      autoGrow();
+      showSendOrMic();
+    },
   });
   const sendBtn = h('button', { class: 'send-btn', 'aria-label': 'Send', onclick: send }, '➤');
+  // Like WhatsApp: an empty box shows 🎤, typing turns it into ➤.
+  const micBtn = h('button', { class: 'send-btn mic-btn', type: 'button', 'aria-label': 'Record voice message', onclick: startVoice }, '🎤');
+  const recTime = h('span', { class: 'rec-time' }, '0:00');
+  const recordBar = h('div', { class: 'record-bar', hidden: true, role: 'status', 'aria-live': 'off' },
+    h('button', { class: 'icon-btn rec-cancel', type: 'button', 'aria-label': 'Cancel recording', onclick: () => stopVoice(false) }, '🗑'),
+    h('span', { class: 'rec-dot', 'aria-hidden': 'true' }),
+    recTime,
+    h('span', { class: 'rec-label' }, 'Recording…'),
+    h('button', { class: 'send-btn', type: 'button', 'aria-label': 'Send voice message', onclick: () => stopVoice(true) }, '➤'));
   const lockHint = h('div', { class: 'lock-hint' });
-  const composer = h('footer', { class: 'composer' }, input, sendBtn);
+  const composer = h('footer', { class: 'composer' }, input, sendBtn, micBtn, recordBar);
+  let recording = null; // { controller, conversationId, timer } while the mic is on
 
   const el = h('section', { class: 'panel chat' }, header, list, lockHint, composer);
 
@@ -58,17 +73,91 @@ export function createChatView({ onBack }) {
     sendText(conversationId, input.value);
     input.value = '';
     autoGrow();
+    showSendOrMic();
     input.focus();
+  }
+
+  function showSendOrMic() {
+    const typing = input.value.trim().length > 0;
+    sendBtn.hidden = !typing;
+    micBtn.hidden = typing;
+  }
+
+  /* ---------- voice messages ---------- */
+
+  async function startVoice() {
+    if (!conversationId || recording) return;
+    if (!canRecord()) return explainNoMicrophone();
+    const forChat = conversationId;
+    let controller;
+    try {
+      controller = await startRecording(); // the browser asks for permission the first time
+    } catch (err) {
+      toast(err.name === 'NotAllowedError'
+        ? 'Microphone blocked: allow it for this site in the browser settings'
+        : `Can't use the microphone: ${err.message}`);
+      return;
+    }
+    if (conversationId !== forChat) return controller.cancel(); // chat changed while asking
+    recording = { controller, conversationId: forChat, timer: null };
+    composer.classList.add('recording');
+    input.hidden = sendBtn.hidden = micBtn.hidden = true;
+    recordBar.hidden = false;
+    recTime.textContent = '0:00';
+    recording.timer = setInterval(() => {
+      const ms = controller.elapsed();
+      recTime.textContent = formatDuration(ms);
+      if (ms >= MAX_VOICE_MS) stopVoice(true); // longest allowed → send it
+    }, 200);
+  }
+
+  /** send = true → stop and send; false → throw it away. */
+  async function stopVoice(sendIt) {
+    if (!recording) return;
+    const { controller, conversationId: forChat, timer } = recording;
+    recording = null;
+    clearInterval(timer);
+    composer.classList.remove('recording');
+    recordBar.hidden = true;
+    input.hidden = false;
+    showSendOrMic();
+    if (!sendIt) return controller.cancel();
+    try {
+      const voice = await controller.stop();
+      if (voice.durationMs < 500) return toast('Too short: hold on a little longer'); // accidental tap
+      sendVoice(forChat, voice);
+    } catch (err) {
+      toast(`Voice message not sent: ${err.message}`);
+    }
+  }
+
+  function explainNoMicrophone() {
+    const url = secureUrl();
+    if (!url) return toast("This browser can't record audio");
+    openModal({
+      title: '🎤 Voice messages need the secure address',
+      body: h('div', { class: 'modal-body' },
+        h('p', {}, 'Phones only allow the microphone on https:// pages. Open this chat on the secure address:'),
+        h('p', {}, h('a', { href: url }, url)),
+        h('p', { class: 'muted' }, 'The first time, the browser warns that the certificate is not trusted (it was made by our own server). ',
+          'Tap "Advanced" → "Proceed". The connection is still encrypted.')),
+      actions: [
+        { label: 'Cancel', onClick: (close) => close() },
+        { label: 'Open secure page', primary: true, onClick: () => { location.href = url; } },
+      ],
+    });
   }
 
   /** Open a chat: draw it and load its history from the server. */
   async function show(id) {
+    stopVoice(false); // never keep recording into a chat you left
     conversationId = id;
     lastRenderedCount = 0;
     firstSeen = new Map();
     openedAt = Date.now(); // the history appears with the chat's own fade, not bubble by bubble
     fadeIn(list);
     input.value = '';
+    showSendOrMic();
     update();
     if (window.matchMedia('(min-width: 800px)').matches) input.focus();
     try {
@@ -131,12 +220,15 @@ export function createChatView({ onBack }) {
 
   function renderMessage(msg, prev, isGroup) {
     const mine = msg.senderId === state.me.id;
-    const opened = e2e.decrypt(msg);
     const sameSenderAsPrev = prev && prev.senderId === msg.senderId;
     const showName = isGroup && !mine && !sameSenderAsPrev;
 
     let body;
-    if (opened.ok) {
+    // Voice: the player is made (and decrypted) once and re-used on every re-draw.
+    const opened = msg.kind === 'voice' ? null : e2e.decrypt(msg);
+    if (msg.kind === 'voice') {
+      body = voicePlayer(msg, { mine });
+    } else if (opened.ok) {
       body = h('div', { class: 'text' }, opened.text);
     } else {
       body = h(

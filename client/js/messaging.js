@@ -20,6 +20,7 @@
  * Message fields (agreed with Person B and C, see API-CONTRACT.md):
  *   messageId, conversationId, senderId, senderName,
  *   text, encrypted, nonce, sentAt, serverTime
+ *   + kind:'voice', mime, durationMs for voice messages (audio as base64 in `text`)
  * plus `deliveredTo` / `readBy` (userIds), filled by the server from receipts.
  * The field `status` ('pending' | 'sent' | 'failed') exists only on the phone.
  */
@@ -30,6 +31,7 @@ import { createTransport } from './transport/transport.js';
 import { e2e } from './e2e.js';
 import { metrics } from './metrics.js';
 import * as p2p from './p2p.js';
+import { forgetAllPlayers } from './voice.js';
 import { uuid, toast } from './ui/dom.js';
 import {
   state, subscribe, addMessage, applyReceipt, setConnection, setOutboxCount,
@@ -100,6 +102,7 @@ export function stopMessaging() {
   unsubscribeStore?.();
   unsubscribeStore = null;
   receiptsInFlight.clear();
+  forgetAllPlayers();
   p2p.closeAll();
   p2pLastTry.clear();
   transport?.disconnect();
@@ -199,14 +202,30 @@ async function refreshConversations() {
 export function sendText(conversationId, rawText) {
   const text = rawText.trim();
   if (!text) return;
+  submit(conversationId, text, { kind: 'text' });
+}
 
-  const sealed = e2e.encrypt(conversationId, text); // { text, encrypted, nonce }
+/**
+ * A recorded voice message: { base64, mime, durationMs } from voice.js.
+ * The audio (base64) goes in `text`, so encryption, outbox, ticks… all work the same.
+ */
+export function sendVoice(conversationId, { base64, mime, durationMs }) {
+  submit(conversationId, base64, { kind: 'voice', mime, durationMs });
+}
+
+// A data channel message bigger than this may not fit through WebRTC (SCTP)
+// on every browser → long voice messages go through the server instead.
+const P2P_MAX_CHARS = 200 * 1024;
+
+function submit(conversationId, content, extra) {
+  const sealed = e2e.encrypt(conversationId, content); // { text, encrypted, nonce }
   const message = {
     messageId: uuid(),            // made on the phone → resends keep the SAME id
     conversationId,
     senderId: state.me.id,
     senderName: state.me.displayName,
     ...sealed,
+    ...extra,
     sentAt: Date.now(),
     serverTime: null,             // filled from the server's ack
     status: 'pending',
@@ -214,7 +233,7 @@ export function sendText(conversationId, rawText) {
 
   // Private chat with a direct link up → skip the server.
   const peerId = p2pPeerOf(conversationId);
-  if (peerId && p2p.isOpen(peerId)) {
+  if (peerId && p2p.isOpen(peerId) && message.text.length < P2P_MAX_CHARS) {
     sendDirect(message, peerId);
     return;
   }
@@ -228,7 +247,9 @@ export function sendText(conversationId, rawText) {
 /** Only the agreed fields go on the wire (no `status`, no `serverTime`). */
 function toWire(m) {
   const { messageId, conversationId, senderId, senderName, text, encrypted, nonce, sentAt } = m;
-  return { messageId, conversationId, senderId, senderName, text, encrypted, nonce, sentAt };
+  const wire = { messageId, conversationId, senderId, senderName, text, encrypted, nonce, sentAt };
+  if (m.kind === 'voice') Object.assign(wire, { kind: 'voice', mime: m.mime, durationMs: m.durationMs });
+  return wire;
 }
 
 /** Send waiting messages one by one, in order. Stops at the first failure. */
@@ -332,7 +353,11 @@ function handleP2pFrame(fromId, frame) {
   if (frame.type === 'message') {
     const { messageId, text, encrypted, nonce, sentAt } = frame.payload;
     if (typeof messageId !== 'string' || typeof text !== 'string') return;
+    const voice = frame.payload.kind === 'voice'
+      ? { kind: 'voice', mime: String(frame.payload.mime || 'audio/webm'), durationMs: Number(frame.payload.durationMs) || 0 }
+      : { kind: 'text' };
     addMessage({
+      ...voice,
       messageId, conversationId: conv.id, text, encrypted: !!encrypted, nonce: nonce ?? null,
       sentAt: Number(sentAt) || Date.now(),
       senderId: fromId, // trust the link, not the payload
@@ -364,7 +389,9 @@ function saveP2pLogSoon() {
     for (const box of state.messages.values()) {
       for (const m of box.values()) if (m.via === 'p2p' && m.serverTime == null && m.status !== 'pending') direct.push(m);
     }
-    localStorage.setItem(p2pLogKey(), JSON.stringify(direct.slice(-1000)));
+    try {
+      localStorage.setItem(p2pLogKey(), JSON.stringify(direct.slice(-1000)));
+    } catch { /* storage full (voice messages are big): keep what's already saved */ }
   }, 500);
 }
 
@@ -436,7 +463,17 @@ function loadOutbox() {
   }
 }
 
+let warnedStorageFull = false;
+
 function saveOutbox() {
-  localStorage.setItem(outboxKey(), JSON.stringify(outbox));
+  try {
+    localStorage.setItem(outboxKey(), JSON.stringify(outbox));
+    warnedStorageFull = false;
+  } catch {
+    // localStorage is small (~5 MB) and voice messages are big. The outbox is
+    // still in memory and will be sent; it just won't survive closing the page.
+    if (!warnedStorageFull) toast('Phone storage is full: unsent messages are kept only while this page stays open');
+    warnedStorageFull = true;
+  }
   setOutboxCount(outbox.length);
 }

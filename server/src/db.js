@@ -10,7 +10,9 @@
  *   conversations  id, type ('private'|'group'), name, created_at
  *   members        conversation_id, user_id
  *   messages       message_id (PK = no duplicates), conversation_id, sender…, text,
- *                  encrypted, nonce, sent_at, server_time, receipt_time
+ *                  encrypted, nonce, sent_at, server_time, receipt_time,
+ *                  kind ('text' | 'voice'), mime, duration_ms
+ *                  (a voice message keeps its audio as base64 in `text`, encrypted or not)
  *   receipts       message_id, user_id, delivered_at, read_at   (WhatsApp ticks)
  *   pins           user_id, conversation_id, pinned_at          (chats pinned to the top, per user)
  *
@@ -85,6 +87,17 @@ db.exec(`
 `);
 
 const MAX_PINS = 3; // like WhatsApp
+
+// Voice messages (added later): an older chat.db gets the new columns here.
+// Existing messages become kind 'text'.
+const messageColumns = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+if (!messageColumns.includes('kind')) db.exec("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'");
+if (!messageColumns.includes('mime')) db.exec('ALTER TABLE messages ADD COLUMN mime TEXT');
+if (!messageColumns.includes('duration_ms')) db.exec('ALTER TABLE messages ADD COLUMN duration_ms INTEGER');
+
+const MAX_TEXT = 20000;               // characters in a text message
+const MAX_VOICE = 1500 * 1024;        // base64 characters in a voice message (≈ 2 min, maybe encrypted)
+const MAX_VOICE_MS = 2 * 60 * 1000;
 
 /* ---------------- helpers ---------------- */
 
@@ -292,6 +305,8 @@ function withReceipts(rows) {
       nonce: row.nonce,
       sentAt: row.sent_at,
       serverTime: row.server_time,
+      kind: row.kind || 'text',
+      ...(row.kind === 'voice' && { mime: row.mime, durationMs: row.duration_ms }),
       receiptTime: row.receipt_time ?? null,
       deliveredTo: rs.filter((r) => r.delivered_at).map((r) => r.user_id),
       readBy: rs.filter((r) => r.read_at).map((r) => r.user_id),
@@ -310,9 +325,20 @@ function getMessage(messageId) {
 function storeMessage(user, payload) {
   if (!payload || typeof payload !== 'object') throw new ClientError(400, 'Bad message');
   const { messageId, conversationId, text, encrypted, nonce, sentAt } = payload;
+  const kind = payload.kind === 'voice' ? 'voice' : 'text';
   if (typeof messageId !== 'string' || !messageId || messageId.length > 100) throw new ClientError(400, 'Bad messageId');
   if (!isMember(conversationId, user.id)) throw new ClientError(403, 'Not a member of this chat');
-  if (typeof text !== 'string' || !text || text.length > 20000) throw new ClientError(400, 'Message is empty or too long');
+  if (typeof text !== 'string' || !text || text.length > (kind === 'voice' ? MAX_VOICE : MAX_TEXT)) {
+    throw new ClientError(413, kind === 'voice' ? 'Voice message is too long' : 'Message is empty or too long');
+  }
+  let mime = null;
+  let durationMs = null;
+  if (kind === 'voice') {
+    mime = String(payload.mime || '');
+    durationMs = Math.round(Number(payload.durationMs));
+    if (!/^audio\/[\w.+-]+(;[\w=.,\s-]*)?$/.test(mime) || mime.length > 100) throw new ClientError(400, 'Bad audio type');
+    if (!(durationMs > 0 && durationMs <= MAX_VOICE_MS + 5000)) throw new ClientError(400, 'Bad voice message length');
+  }
 
   const existing = getMessage(messageId);
   if (existing) {
@@ -321,11 +347,11 @@ function storeMessage(user, payload) {
   }
   const serverTime = nextServerTime();
   db.prepare(`
-    INSERT INTO messages (message_id, conversation_id, sender_id, sender_name, text, encrypted, nonce, sent_at, server_time)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    INSERT INTO messages (message_id, conversation_id, sender_id, sender_name, text, encrypted, nonce, sent_at, server_time, kind, mime, duration_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     messageId, conversationId, user.id, user.displayName, text,
     encrypted ? 1 : 0, encrypted ? String(nonce || '') : null,
-    Number(sentAt) || Date.now(), serverTime
+    Number(sentAt) || Date.now(), serverTime, kind, mime, durationMs
   );
   return { message: getMessage(messageId), duplicate: false };
 }

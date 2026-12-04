@@ -11,6 +11,7 @@ import { h, replaceChildren, avatar, shortTime, tick, openModal } from './dom.js
 import { state, conversationTitle, lastMessageOf, deliveryStatus } from '../store.js';
 import { setChatPinned } from '../messaging.js';
 import { e2e } from '../e2e.js';
+import { formatDuration } from '../voice.js';
 
 const LONG_PRESS_MS = 500;
 
@@ -51,8 +52,10 @@ export function createChatListView({ onOpen, onNewChat, onNewGroup, onSettings }
 
   function previewText(msg) {
     if (!msg) return 'No messages yet';
-    const opened = e2e.decrypt(msg);
-    const text = opened.ok ? opened.text : '🔒 Encrypted message';
+    // voice: don't decrypt the whole recording just for a preview
+    const text = msg.kind === 'voice'
+      ? `🎤 Voice message (${formatDuration(msg.durationMs || 0)})`
+      : (() => { const opened = e2e.decrypt(msg); return opened.ok ? opened.text : '🔒 Encrypted message'; })();
     // My last message: show its ticks in front, like WhatsApp.
     return msg.senderId === state.me?.id ? [tick(deliveryStatus(msg)), ' ', text] : text;
   }

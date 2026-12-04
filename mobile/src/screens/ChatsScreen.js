@@ -7,6 +7,7 @@ import { useTheme } from '../theme';
 import { useStore, conversationTitle, lastMessageOf, deliveryStatus } from '../store';
 import { Avatar, Header, HeaderButton, Tick } from '../components';
 import { shortTime } from '../format';
+import { formatDuration } from '../voice';
 
 export default function ChatsScreen({ onOpen, onNewChat, onStats, onLogout }) {
   const t = useTheme();
@@ -52,7 +53,9 @@ export default function ChatsScreen({ onOpen, onNewChat, onStats, onLogout }) {
           const title = conversationTitle(conv);
           const unread = s.unread.get(conv.id) || 0;
           const mine = last && last.senderId === s.me?.id;
-          const preview = !last ? 'No messages yet' : last.encrypted ? '🔒 Encrypted message' : last.text;
+          const preview = !last ? 'No messages yet'
+            : last.kind === 'voice' ? `🎤 Voice message (${formatDuration(last.durationMs || 0)})`
+            : last.encrypted ? '🔒 Encrypted message' : last.text;
           return (
             <Pressable onPress={() => onOpen(conv.id)} onLongPress={() => pinMenu(conv, title)}
               accessibilityLabel={pinnedAt ? `${title}, pinned` : title}

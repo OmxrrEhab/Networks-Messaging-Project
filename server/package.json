@@ -15,6 +15,7 @@
     "bench:client": "node bench/udp-tcp.js client"
   },
   "dependencies": {
+    "selfsigned": "^5.5.0",
     "ws": "^8.18.0"
   }
 }

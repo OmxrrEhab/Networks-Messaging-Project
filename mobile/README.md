@@ -31,12 +31,13 @@ allow Node through the Windows firewall, or try `npx expo start --tunnel`.
 | Login / register, session saved on the phone | `App.js`, `src/screens/LoginScreen.js` |
 | Chat list with unread badges and ticks, "new chat" picker, long-press to pin (📌, max 3) | `src/screens/ChatsScreen.js` |
 | Chat: bubbles, ✓ / ✓✓ / blue ✓✓, "online" / "last seen", group sender names | `src/screens/ChatScreen.js` |
+| Plays voice messages recorded in the web app | `src/voice.js` (expo-audio + expo-file-system) |
 | WebSocket, reconnect back-off, offline outbox (saved), missed-message sync, receipts | `src/connection.js` |
 | Light "Ocean calm" / dark "Midnight", following the phone's setting | `src/theme.js` |
 | RTT + startup measurements, CSV share | `src/metrics.js`, `src/screens/StatsScreen.js` |
 
-Not in the native app (web-app features): end-to-end encryption (encrypted messages show as 🔒), group creation,
-the SSE protocol and P2P. Messages and chats made in either app show up in both.
+Not in the native app (web-app features): recording voice messages, end-to-end encryption (encrypted messages show as 🔒),
+group creation, the SSE protocol and P2P. iPhones may not play voice messages recorded on Android/Chrome (WebM/Opus). Messages and chats made in either app show up in both.
 
 ## Checks
 

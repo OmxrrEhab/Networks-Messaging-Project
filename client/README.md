@@ -118,6 +118,14 @@ Direct messages are kept only on the two phones (localStorage), not in the serve
 RTT is recorded as protocol `p2p`, so Settings → Performance compares P2P with WebSocket and SSE.
 LAN only (no STUN/TURN). It works between two tabs in mock mode too.
 
+**Voice messages**, in `js/voice.js`: with the message box empty, tap 🎤 → a recording bar (🗑 cancel ·
+● timer · ➤ send), up to 2 minutes. The audio (Opus/WebM, or AAC/MP4 on iPhone, 24 kbit/s) travels as
+base64 in a normal message (`kind: 'voice'`, `mime`, `durationMs`), so the outbox, ticks, P2P (short notes)
+and end-to-end encryption all work unchanged. Each note gets one player that is re-used on every
+redraw, so playback doesn't stop when new messages arrive. **Phones only allow the microphone on https
+pages**, so the server also serves `https://<laptop-ip>:3443` with a self-signed certificate. On plain
+http the 🎤 button explains this and links there.
+
 **Pinned chats**: tap 📌 in a chat's header, or long-press (phone) / right-click (laptop) a chat in the
 list. Up to 3 pinned chats stay at the top, most recently pinned first. Pins are per user, saved on the
 server (`PUT /api/conversations/:id/pin`) and pushed to your other devices as a `pin` frame.

@@ -81,7 +81,12 @@ function load() {
 }
 
 function save(db) {
-  localStorage.setItem(DB_KEY, JSON.stringify(db));
+  try {
+    localStorage.setItem(DB_KEY, JSON.stringify(db));
+  } catch {
+    // the fake server lives in localStorage (~5 MB); a few voice messages can fill it
+    fail('Mock storage is full: use Settings → "Reset sample data", or the real server');
+  }
 }
 
 const publicUser = ({ password, ...u }) => u; // never send the password back

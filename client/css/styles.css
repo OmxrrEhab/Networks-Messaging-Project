@@ -423,3 +423,32 @@ html.theme-switching *, html.theme-switching *::before, html.theme-switching *::
     transition-duration: 1ms !important;
   }
 }
+
+/* ---------- voice messages ---------- */
+.mic-btn { font-size: 1.15rem; }
+.record-bar { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.record-bar[hidden] { display: none; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: blink 1s infinite; flex-shrink: 0; }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 3.2em; }
+.rec-label { flex: 1; color: var(--muted); font-size: 0.9rem; }
+.composer.recording { animation: fade-in var(--fade-fast) ease-out; }
+
+.voice { display: flex; align-items: center; gap: 8px; min-width: min(240px, 60vw); padding: 2px 0; }
+.voice.locked { min-width: 0; font-style: italic; font-size: 0.9rem; color: var(--muted); }
+.mine .voice.locked { color: rgb(255 255 255 / 0.8); }
+.voice-play {
+  width: 34px; height: 34px; flex-shrink: 0; border: 0; border-radius: 50%;
+  background: var(--brand); color: #fff; font-size: 0.85rem; display: grid; place-items: center;
+}
+.mine .voice-play { background: rgb(255 255 255 / 0.22); }
+.voice-play:disabled { opacity: 0.5; }
+.voice-time { font-size: 0.75rem; font-variant-numeric: tabular-nums; min-width: 2.6em; text-align: right; opacity: 0.85; }
+.voice-bar {
+  --progress: 0%;
+  flex: 1; min-width: 0; height: 4px; margin: 0; padding: 0; border: 0; border-radius: 2px; appearance: none; -webkit-appearance: none;
+  background: linear-gradient(to right, currentColor var(--progress), color-mix(in srgb, currentColor 30%, transparent) var(--progress));
+  accent-color: currentColor; cursor: pointer;
+}
+.voice-bar::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+.voice-bar::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: currentColor; }
+.voice-bar:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }

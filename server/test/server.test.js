@@ -15,14 +15,19 @@ const WebSocket = require('ws');
 
 const PORT = 3990 + Math.floor(Math.random() * 9);
 const BASE = `http://localhost:${PORT}`;
-const DB_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-test-')), 'test.db');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-test-'));
+const DB_FILE = path.join(TMP, 'test.db');
+const HTTPS_PORT = PORT + 1000;
 
 function startServer() {
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, '..', 'src', 'server.js')], {
-    env: { ...process.env, PORT, DB_FILE, QUIET: '1' },
+    env: { ...process.env, PORT, DB_FILE, HTTPS_PORT, TLS_DIR: path.join(TMP, 'tls'), QUIET: '1' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  return new Promise((resolve) => child.stdout.on('data', (d) => d.toString().includes('running') && resolve(child)));
+  return new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => d.toString().includes('running') && resolve(child));
+    child.on('exit', (code) => reject(new Error(`server exited (code ${code}) before starting, port in use?`)));
+  });
 }
 const stopServer = (child) => new Promise((resolve) => { child.on('exit', resolve); child.kill(); });
 
@@ -153,6 +158,69 @@ test('pinned chats: per user, max 3, pushed to my other devices, saved', async (
     const mine = (await call('GET', '/api/conversations', T)).body;
     assert.deepEqual(mine.filter((c) => c.pinnedAt).map((c) => c.id).sort(), [convs[0].id, convs[2].id, convs[3].id].sort());
     myOtherPhone.close();
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('voice messages: stored with type + length, size limits, history', async () => {
+  const server = await startServer();
+  try {
+    const reg = (u) => call('POST', '/api/register', null, { username: u, password: 'pw1234', displayName: u });
+    const a = await reg('voicea'), b = await reg('voiceb');
+    const conv = (await call('POST', '/api/conversations/private', a.body.token, { userId: b.body.user.id })).body;
+    const audio = Buffer.alloc(150 * 1024, 7).toString('base64'); // ~200 KB of base64, like a 1-minute note
+    const voice = (id, extra = {}) => ({ type: 'message', payload: { ...msg(id, conv.id, audio), kind: 'voice', mime: 'audio/webm;codecs=opus', durationMs: 61000, ...extra } });
+
+    const wsB = await openWs(b.body.token);
+    const wsA = await openWs(a.body.token);
+    wsA.send(JSON.stringify(voice('v1'))); // over WebSocket (bigger than the old 256 KB limit)
+    await wait(300);
+    assert.ok(wsA.frames.some((f) => f.type === 'ack' && f.messageId === 'v1'));
+    const pushed = wsB.frames.find((f) => f.type === 'message' && f.payload.messageId === 'v1');
+    assert.equal(pushed.payload.kind, 'voice');
+    assert.equal(pushed.payload.durationMs, 61000);
+    assert.equal(pushed.payload.text.length, audio.length);
+
+    assert.equal((await call('POST', '/api/send', a.body.token, voice('v2'))).body.type, 'ack'); // over HTTP POST (SSE)
+    assert.equal((await call('POST', '/api/send', a.body.token, voice('v3', { mime: 'text/html' }))).status, 400);
+    assert.equal((await call('POST', '/api/send', a.body.token, voice('v4', { durationMs: 0 }))).status, 400);
+    assert.equal((await call('POST', '/api/send', a.body.token, voice('v5', { text: 'x'.repeat(1600 * 1024) }))).status, 413);
+    assert.equal((await call('POST', '/api/send', a.body.token, { type: 'message', payload: msg('t1', conv.id, 'x'.repeat(30000)) })).status, 413); // text limit unchanged
+
+    const history = (await call('GET', `/api/conversations/${conv.id}/messages`, b.body.token)).body;
+    assert.deepEqual(history.map((m) => [m.messageId, m.kind, m.mime]), [['v1', 'voice', 'audio/webm;codecs=opus'], ['v2', 'voice', 'audio/webm;codecs=opus']]);
+    wsA.close(); wsB.close();
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('HTTPS door: same app and WebSocket over TLS (self-signed)', async () => {
+  const server = await startServer();
+  try {
+    const https = require('node:https');
+    const page = await new Promise((resolve, reject) => {
+      // agent: false → no keep-alive socket left open (it would keep the test run from exiting)
+      https.get(`https://localhost:${HTTPS_PORT}/`, { rejectUnauthorized: false, agent: false }, (res) => {
+        const cert = res.socket.getPeerCertificate(); // read it now: the socket is gone after 'end'
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode, body, cert }));
+      }).on('error', reject);
+    });
+    assert.equal(page.status, 200);
+    assert.match(page.body, new RegExp(`CHAT_HTTPS_PORT = ${HTTPS_PORT}`));
+    assert.match(page.cert.subjectaltname, /IP Address:127\.0\.0\.1/);
+
+    const login = await call('POST', '/api/register', null, { username: 'tlsuser', password: 'pw1234' });
+    const ws = new WebSocket(`wss://localhost:${HTTPS_PORT}/ws?token=${login.body.token}`, { rejectUnauthorized: false });
+    ws.frames = [];
+    ws.on('message', (d) => ws.frames.push(JSON.parse(d)));
+    await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
+    await wait(100);
+    assert.ok(ws.frames.some((f) => f.type === 'presence' && f.online)); // same server, same live connections
+    ws.close();
   } finally {
     await stopServer(server);
   }

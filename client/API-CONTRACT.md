@@ -23,6 +23,9 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | `deliveredTo` | [userId] | **server** (from receipts) | Members (not the sender) whose phone received it → grey ✓✓ |
 | `readBy` | [userId] | **server** (from receipts) | Members (not the sender) who opened the chat and saw it → blue ✓✓ |
 | `receiptTime` | number (ms) | **server** | Last time `deliveredTo`/`readBy` changed. Same clock as `serverTime` |
+| `kind` | `"text"` \| `"voice"` | sender phone | Missing = `"text"`. For `"voice"`, `text` holds the audio as **base64** (encrypted like text when `encrypted`) |
+| `mime` | string | sender phone | Voice only: `audio/webm;codecs=opus` (Android/Chrome) or `audio/mp4` (iPhone) |
+| `durationMs` | number | sender phone | Voice only: length, at most 120 000 |
 
 > The server never needs to read `text`. With encryption ON it can't — that is the point.
 
@@ -47,6 +50,8 @@ Every message looks like this, everywhere: on the wire, in the database, and on 
 | server → members | `{ "type": "receipt", "status": "...", "conversationId": "...", "messageIds": ["..."], "userId": "<who got/saw them>" }` |
 
 Rules for the server:
+- Limits: text ≤ 20 000 characters; voice `text` ≤ 1.5 MB of base64; a frame/body ≤ 2 MB (`413` if bigger).
+- Also serve the same app on **https** (port 3443, self-signed certificate): phones only allow the microphone on secure pages.
 - Store first, **then** ack, then push to the other members' connections.
 - If `messageId` already exists: **don't store again**, just ack again with the old `serverTime`.
 - Push to **all** connections of each member except the sender's own connection (a user may have 2 devices).

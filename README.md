@@ -28,5 +28,5 @@ Open the printed `http://<laptop-ip>:3000` on every phone on the same Wi-Fi.
 | Advanced: UDP vs TCP performance | `server/bench/` |
 | Advanced: peer-to-peer (WebRTC) instead of client–server | `client/js/p2p.js` |
 
-Also: WhatsApp-style ✓/✓✓/blue ✓✓ receipts, online / last seen, pinned chats (up to 3), light & dark themes,
+Also: voice messages (🎤, on the https address), WhatsApp-style ✓/✓✓/blue ✓✓ receipts, online / last seen, pinned chats (up to 3), light & dark themes,
 offline outbox (no message loss) and messageId de-duplication (no duplicates).

@@ -6,6 +6,10 @@
  *   Protocol 2  /sse + POST     Server-Sent Events down, HTTP POST up
  *   Static      /               serves the web app in ../client
  *
+ * Two doors to the SAME app: http://<ip>:3000 and https://<ip>:3443.
+ * HTTPS (self-signed, see tls.js) is needed because phones only allow the
+ * microphone (voice messages) on secure pages.
+ *
  * Both protocols end up in the SAME functions (handleMessage, handleReceipt),
  * so they behave identically; only the pipe is different.
  *
@@ -13,14 +17,20 @@
  */
 
 const http = require('http');
+const https = require('https');
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 const db = require('./db');
+const { getCertificate } = require('./tls');
 
 const PORT = Number(process.env.PORT) || 3000;
 const CLIENT_DIR = path.resolve(__dirname, '..', '..', 'client');
-const MAX_BODY = 256 * 1024;
+// HTTPS_PORT=off turns HTTPS off.
+const HTTPS_PORT = process.env.HTTPS_PORT === 'off' ? null : Number(process.env.HTTPS_PORT) || 3443;
+// Big enough for a 2-minute voice message (base64, maybe encrypted) inside one frame.
+const MAX_BODY = 2 * 1024 * 1024;
 
 /* =========================================================
    Live connections: userId → Set of "send" functions.
@@ -256,15 +266,18 @@ function serveStatic(res, url) {
   fs.readFile(file, (err, data) => {
     if (err) return json(res, 404, { error: 'Not found' });
     if (rel === '/index.html') {
-      // Tell the page it is served by the REAL server → it uses live mode (no ?live=1 needed).
-      data = data.toString('utf8').replace('<head>', '<head>\n  <script>window.CHAT_SERVER = true;</script>');
+      // Tell the page it is served by the REAL server (→ live mode, no ?live=1 needed)
+      // and where the https door is (→ voice recording on phones).
+      data = data.toString('utf8').replace('<head>',
+        `<head>\n  <script>window.CHAT_SERVER = true; window.CHAT_HTTPS_PORT = ${HTTPS_PORT ?? 'null'};</script>`);
     }
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(data);
   });
 }
 
-const server = http.createServer(async (req, res) => {
+/** Every HTTP request, from the http AND the https server. */
+async function handleRequest(req, res) {
   const url = new URL(req.url, 'http://localhost');
   stats.httpRequests++;
   try {
@@ -277,13 +290,21 @@ const server = http.createServer(async (req, res) => {
     console.error(err);
     if (!res.headersSent) json(res, 500, { error: 'Server error' });
   }
-});
+}
 
 /* =========================================================
    Protocol 1: WebSocket
    ========================================================= */
 
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_BODY });
+// One WebSocket endpoint shared by the http AND the https server (ws:// and wss://).
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
+
+function acceptWebSockets(srv) {
+  srv.on('upgrade', (req, socket, head) => {
+    if (new URL(req.url, 'http://localhost').pathname !== '/ws') return socket.destroy();
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+}
 
 wss.on('connection', (socket, req) => {
   const me = db.userFromToken(new URL(req.url, 'http://localhost').searchParams.get('token'));
@@ -350,11 +371,36 @@ function log(...args) {
 
 /* ---------- start ---------- */
 
-server.listen(PORT, '0.0.0.0', () => {
-  const ips = Object.values(require('os').networkInterfaces()).flat()
-    .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+const server = http.createServer(handleRequest);
+acceptWebSockets(server);
+
+const lanIps = () => Object.values(os.networkInterfaces()).flat()
+  .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+
+async function start() {
+  await new Promise((resolve) => server.listen(PORT, '0.0.0.0', resolve));
+  const ips = lanIps();
+  let secure = null;
+  if (HTTPS_PORT) {
+    try {
+      const { key, cert, created } = await getCertificate(ips);
+      secure = https.createServer({ key, cert }, handleRequest);
+      acceptWebSockets(secure);
+      await new Promise((resolve, reject) => secure.once('error', reject).listen(HTTPS_PORT, '0.0.0.0', resolve));
+      if (created) log('made a new self-signed HTTPS certificate (data/tls/)');
+    } catch (err) {
+      console.warn(`HTTPS not started (${err.message}). Voice recording on phones needs it.`);
+      secure = null;
+    }
+  }
   console.log(`Chat server running. Database: ${db.DB_FILE}`);
   for (const ip of ['localhost', ...ips]) console.log(`  → http://${ip}:${PORT}`);
-});
+  if (secure) {
+    console.log('  For voice messages on phones, use the https address (accept the one-time certificate warning):');
+    for (const ip of ips) console.log(`  → https://${ip}:${HTTPS_PORT}`);
+  }
+}
+
+start();
 
 module.exports = { server };
