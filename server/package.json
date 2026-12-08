@@ -1,0 +1,21 @@
+{
+  "name": "networks-messaging-server",
+  "version": "1.0.0",
+  "description": "Chat server: WebSocket + HTTP/SSE, SQLite persistence (see client/API-CONTRACT.md)",
+  "main": "src/server.js",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "bench:server": "node bench/udp-tcp.js server",
+    "bench:client": "node bench/udp-tcp.js client"
+  },
+  "dependencies": {
+    "selfsigned": "^5.5.0",
+    "ws": "^8.18.0"
+  }
+}

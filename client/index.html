@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <!-- viewport-fit=cover + interactive-widget: the page fits phone screens and the keyboard does not hide the text box -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#2563eb" />
+  <title>LAN Chat</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>💬</text></svg>" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <!-- Apply the saved light/dark theme BEFORE the page draws (no flash). Same logic as js/theme.js -->
+  <script>
+    (function () {
+      var t = localStorage.getItem('chat_theme');
+      if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+</head>
+<body data-screen="side">
+  <!-- Login / Register -->
+  <div id="auth" hidden></div>
+
+  <!-- The app after login -->
+  <div id="app" hidden>
+    <div id="status-root"></div>
+    <div id="layout">
+      <aside id="sidebar"></aside>
+      <main id="main"></main>
+    </div>
+  </div>
+
+  <noscript>This app needs JavaScript.</noscript>
+
+  <!-- TweetNaCl: encryption library (plain JS, works on http:// too). Must load BEFORE app.js. -->
+  <script src="vendor/nacl-fast.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

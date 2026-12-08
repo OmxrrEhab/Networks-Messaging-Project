@@ -1,0 +1,454 @@
+/* =========================================================
+   styles.css — mobile-first styles.
+   Phone: one screen at a time.  ≥800px: list + chat side by side.
+   Colours are variables, so dark mode only changes the variables
+   (<html data-theme="dark">, switched in Settings — see js/theme.js).
+   ========================================================= */
+
+:root {
+  /* ---- Light theme: "Ocean calm" — clean, trusted, classic ---- */
+  --brand: #2563eb;          /* ocean blue: my bubbles, buttons */
+  --brand-strong: #1d4ed8;
+  --brand-soft: #dbeafe;
+  --bg: #f1f5f9;
+  --panel: #ffffff;
+  --chat-bg: #ffffff;
+  --text: #0f172a;
+  --muted: #64748b;
+  --border: #e2e8f0;
+  --mine: #2563eb;
+  --mine-text: #ffffff;
+  --theirs: #f1f5f9;
+  --danger: #dc2626;
+  --ok: #14b8a6;             /* teal: "online" bar */
+  --warn: #d97706;
+  --tick-read: #2563eb;      /* blue ✓✓ in the chat list */
+  --tick-read-mine: #7ee7ff; /* blue ✓✓ on top of my (blue) bubble */
+  --radius: 14px;
+  --shadow: 0 1px 2px rgb(15 23 42 / 0.08);
+  color-scheme: light;
+}
+
+/* ---- Dark theme: "Midnight" — dark, modern, easy on eyes ---- */
+:root[data-theme="dark"] {
+  --brand: #7c5cff;          /* violet: my bubbles, buttons */
+  --brand-strong: #6a48f5;
+  --brand-soft: #2a2546;
+  --bg: #0f1115;
+  --panel: #16191f;
+  --chat-bg: #0f1115;
+  --text: #e6e8ee;
+  --muted: #9aa1b2;
+  --border: #2a2f3a;
+  --mine: #7c5cff;
+  --mine-text: #ffffff;
+  --theirs: #22262f;
+  --danger: #f87171;
+  --ok: #22d3a5;             /* mint: "online" bar */
+  --warn: #f59e0b;
+  --tick-read: #4fc3ff;
+  --tick-read-mine: #8be9ff;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; cursor: pointer; }
+input, textarea, select {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  width: 100%;
+}
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand); outline-offset: -1px; }
+.muted { color: var(--muted); font-size: 0.9rem; }
+.center { text-align: center; }
+
+/* ---------- buttons ---------- */
+.btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 10px 16px;
+  font-weight: 600;
+}
+.btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.btn.primary:hover { background: var(--brand-strong); }
+.btn.danger { color: var(--danger); }
+.btn.wide { width: 100%; }
+.btn:disabled { opacity: 0.6; cursor: wait; }
+
+.icon-btn {
+  border: 0;
+  background: transparent;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  font-size: 1.15rem;
+  flex-shrink: 0;
+}
+.icon-btn:hover { background: var(--bg); }
+.icon-btn.on { background: var(--brand-soft); }
+
+/* ---------- avatar ---------- */
+.avatar {
+  --size: 44px;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: calc(var(--size) * 0.38);
+  flex-shrink: 0;
+}
+
+/* ---------- login / register ---------- */
+#auth {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+.auth-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--panel);
+  border-radius: 20px;
+  padding: 28px 22px;
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+.auth-card h1 { margin: 4px 0; }
+.logo { font-size: 2.6rem; }
+.tabs { display: flex; gap: 6px; background: var(--bg); padding: 4px; border-radius: 12px; margin: 18px 0 14px; }
+.tab { flex: 1; border: 0; background: transparent; padding: 9px; border-radius: 9px; font-weight: 600; color: var(--muted); }
+.tab.active { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.auth-form { display: grid; gap: 10px; }
+.form-error { color: var(--danger); min-height: 1.2em; margin: 0; font-size: 0.9rem; }
+.hint { font-size: 0.8rem; color: var(--muted); margin-top: 16px; }
+
+/* ---------- app layout ---------- */
+#app {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+#layout { flex: 1; display: flex; min-height: 0; }
+#sidebar, #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#sidebar { flex: 1; background: var(--panel); }
+#main { flex: 1; background: var(--chat-bg); }
+
+/* phone: one screen at a time */
+body[data-screen="side"] #main { display: none; }
+body[data-screen="chat"] #sidebar { display: none; }
+
+/* laptop / tablet: both side by side */
+@media (min-width: 800px) {
+  #sidebar { flex: 0 0 360px; border-right: 1px solid var(--border); display: flex !important; }
+  #main { display: flex !important; }
+  .chat-header .back { display: none; }
+}
+
+/* ---------- connection status bar ---------- */
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  padding-top: max(5px, env(safe-area-inset-top));
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #fff;
+  transition: background 0.3s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-bar .dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; flex-shrink: 0; }
+.status-bar .protocol { opacity: 0.85; font-weight: 500; }
+.status-bar .extra { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.mock-warning { background: #fef3c7; color: #78350f; font-size: 0.78rem; padding: 5px 12px; border-bottom: 1px solid #f59e0b; }
+.status-bar[data-status="online"] { background: var(--ok); color: #042f2e; } /* dark text: white is hard to read on teal/mint */
+.status-bar[data-status="online"] .dot { background: #042f2e; }
+.status-bar[data-status="connecting"] { background: var(--warn); }
+.status-bar[data-status="connecting"] .dot { animation: blink 1s infinite; }
+.status-bar[data-status="offline"] { background: var(--danger); }
+@keyframes blink { 50% { opacity: 0.2; } }
+
+/* ---------- panels (list, settings, chat) ---------- */
+.panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  min-height: 60px;
+}
+.panel-header .title { flex: 1; min-width: 0; }
+.panel-header h1 { font-size: 1.35rem; margin: 0; }
+.panel-header h2 { font-size: 1.05rem; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.p2p-chip { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); }
+.p2p-chip.connecting { opacity: 0.7; }
+.subtitle.online { color: var(--brand); font-weight: 600; }
+.me-name, .subtitle { font-size: 0.8rem; color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-footer { padding: 12px; border-top: 1px solid var(--border); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.section-label { margin: 14px 16px 4px; font-size: 0.8rem; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: 0.04em; }
+
+.list-tools { padding: 10px 12px 4px; display: grid; gap: 8px; }
+.search { background: var(--bg); border-color: transparent; }
+.chips { display: flex; gap: 6px; }
+.chip { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 4px 12px; font-size: 0.85rem; }
+.chip.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+/* ---------- conversation list ---------- */
+.chat-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+.chat-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  cursor: pointer;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.chat-row:hover, .chat-row:focus-visible { background: var(--bg); outline: none; }
+.chat-row.active { background: var(--brand-soft); }
+.chat-row { -webkit-touch-callout: none; user-select: none; } /* long-press opens OUR pin menu, not the browser's */
+.pin-mark { font-size: 0.8rem; flex-shrink: 0; }
+.row-main { flex: 1; min-width: 0; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.row-top, .row-bottom { display: flex; align-items: center; gap: 8px; }
+.row-title { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-time { font-size: 0.75rem; color: var(--muted); }
+.row-preview { flex: 1; font-size: 0.9rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.badge { background: var(--brand); color: #fff; border-radius: 999px; font-size: 0.75rem; font-weight: 700; min-width: 20px; padding: 1px 6px; text-align: center; }
+.empty { padding: 40px 20px; text-align: center; color: var(--muted); }
+.selectable input { width: 20px; height: 20px; accent-color: var(--brand); flex-shrink: 0; }
+.new-group-row { border-bottom: 1px solid var(--border); }
+
+/* ---------- chat screen ---------- */
+.chat-header { gap: 10px; padding-left: 6px; }
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overscroll-behavior: contain;
+}
+.bubble-row { display: flex; margin-top: 6px; }
+.bubble-row.grouped { margin-top: 0; }
+.bubble-row.mine { justify-content: flex-end; }
+.bubble {
+  max-width: min(78%, 520px);
+  padding: 6px 10px 4px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  background: var(--theirs);
+}
+.mine .bubble { background: var(--mine); color: var(--mine-text); border-bottom-right-radius: 4px; }
+.mine .meta, .mine .text.locked { color: rgb(255 255 255 / 0.75); }
+.mine .tick { color: inherit; }
+.mine .tick.read { color: var(--tick-read-mine); }
+.theirs .bubble { border-bottom-left-radius: 4px; }
+.sender { font-size: 0.8rem; font-weight: 700; margin-bottom: 1px; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.text.locked { font-style: italic; color: var(--muted); font-size: 0.9rem; }
+.meta { display: flex; justify-content: flex-end; gap: 4px; font-size: 0.7rem; color: var(--muted); margin-top: 1px; }
+.tick { display: inline-flex; align-items: center; color: var(--muted); }
+.tick svg { display: block; }
+.tick.read { color: var(--tick-read); }
+.tick.failed { color: var(--danger); }
+.row-preview .tick { display: inline-flex; vertical-align: -1px; }
+.day-sep { text-align: center; margin: 10px 0 4px; }
+.day-sep span { background: var(--panel); color: var(--muted); font-size: 0.75rem; padding: 3px 10px; border-radius: 999px; box-shadow: var(--shadow); }
+
+.lock-hint { text-align: center; font-size: 0.75rem; color: var(--brand); padding: 4px; background: var(--chat-bg); }
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 8px 10px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+.composer textarea { resize: none; border-radius: 20px; padding: 10px 14px; max-height: 120px; line-height: 1.3; }
+.send-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--brand);
+  color: #fff;
+  font-size: 1.1rem;
+  flex-shrink: 0;
+}
+.send-btn:active { transform: scale(0.94); }
+
+.empty-main { margin: auto; text-align: center; color: var(--muted); }
+
+/* ---------- settings ---------- */
+.settings-body { overflow-y: auto; padding: 14px; display: grid; gap: 14px; align-content: start; }
+.profile { display: flex; align-items: center; gap: 14px; }
+.card { background: var(--bg); border-radius: var(--radius); padding: 14px; display: grid; gap: 8px; }
+.card h3 { margin: 0; font-size: 1rem; }
+.card p { margin: 0; }
+.row-buttons { display: flex; gap: 8px; }
+
+/* On/off switch (Settings → Dark mode) */
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.switch { position: relative; flex-shrink: 0; width: 46px; height: 26px; }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.switch .track { position: absolute; inset: 0; border-radius: 999px; background: var(--border); transition: background 0.2s; }
+.switch .track::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); transition: transform 0.2s;
+}
+.switch input:checked + .track { background: var(--brand); }
+.switch input:checked + .track::after { transform: translateX(20px); }
+.switch input:focus-visible + .track { outline: 2px solid var(--brand); outline-offset: 2px; }
+.stats { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.stats th, .stats td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.stats th { color: var(--muted); font-weight: 600; }
+
+/* ---------- pop-ups ---------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.45);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 10;
+}
+.modal { background: var(--panel); border-radius: 18px; padding: 20px; width: 100%; max-width: 400px; }
+.modal h2 { margin: 0 0 8px; font-size: 1.15rem; }
+.modal-body { display: grid; gap: 10px; }
+.modal-body p { margin: 0; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; }
+.check input { width: auto; }
+.member-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.member-list li { display: flex; align-items: center; gap: 10px; }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 90px;
+  transform: translateX(-50%);
+  background: #111827;
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 999px;
+  font-size: 0.9rem;
+  z-index: 20;
+  max-width: 90vw;
+  animation: toast-in 0.2s ease-out;
+}
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 10px); } }
+
+/* =========================================================
+   Motion: small fades so things don't just "jump" in.
+   Everything here is switched off for people who ask their
+   phone for less motion (prefers-reduced-motion).
+   ========================================================= */
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --fade-fast: 160ms;
+  --fade: 240ms;
+}
+
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-up { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pop-in  { from { opacity: 0; transform: scale(0.96); } }
+@keyframes fade-out { to { opacity: 0; } }
+
+/* a screen / panel that was just shown (chat opened, Settings, New chat…) */
+.fade-in { animation: fade-in var(--fade) var(--ease-out); }
+
+/* only NEW messages (chatView.js adds .enter once per message) */
+.bubble-row.enter { animation: fade-up var(--fade) var(--ease-out); }
+.bubble-row.mine.enter { transform-origin: bottom right; }
+.bubble-row.theirs.enter { transform-origin: bottom left; }
+
+/* ticks fade when they change ✓ → ✓✓ → blue */
+.tick { transition: color var(--fade) ease; }
+
+/* pop-ups */
+.modal-backdrop { animation: fade-in var(--fade-fast) ease-out; }
+.modal { animation: pop-in var(--fade) var(--ease-out); }
+.modal-backdrop.closing { animation: fade-out var(--fade-fast) ease-in forwards; pointer-events: none; }
+.toast.leaving { animation: fade-out var(--fade) ease-in forwards; }
+
+/* buttons and rows respond softly */
+.btn, .icon-btn, .chip, .chat-row, .send-btn, .tab {
+  transition: background-color var(--fade-fast) ease, color var(--fade-fast) ease,
+              border-color var(--fade-fast) ease, transform 120ms ease, opacity var(--fade-fast) ease;
+}
+.send-btn:active, .btn:active, .icon-btn:active { transform: scale(0.94); }
+.badge { animation: pop-in var(--fade) var(--ease-out); }
+.p2p-chip, .subtitle { transition: color var(--fade) ease; }
+
+/* light ↔ dark: colours cross-fade instead of flashing (theme.js adds this class for a moment) */
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after {
+  transition: background-color 300ms ease, color 300ms ease, border-color 300ms ease, fill 300ms ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ---------- voice messages ---------- */
+.mic-btn { font-size: 1.15rem; }
+.record-bar { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.record-bar[hidden] { display: none; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: blink 1s infinite; flex-shrink: 0; }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 3.2em; }
+.rec-label { flex: 1; color: var(--muted); font-size: 0.9rem; }
+.composer.recording { animation: fade-in var(--fade-fast) ease-out; }
+
+.voice { display: flex; align-items: center; gap: 8px; min-width: min(240px, 60vw); padding: 2px 0; }
+.voice.locked { min-width: 0; font-style: italic; font-size: 0.9rem; color: var(--muted); }
+.mine .voice.locked { color: rgb(255 255 255 / 0.8); }
+.voice-play {
+  width: 34px; height: 34px; flex-shrink: 0; border: 0; border-radius: 50%;
+  background: var(--brand); color: #fff; font-size: 0.85rem; display: grid; place-items: center;
+}
+.mine .voice-play { background: rgb(255 255 255 / 0.22); }
+.voice-play:disabled { opacity: 0.5; }
+.voice-time { font-size: 0.75rem; font-variant-numeric: tabular-nums; min-width: 2.6em; text-align: right; opacity: 0.85; }
+.voice-bar {
+  --progress: 0%;
+  flex: 1; min-width: 0; height: 4px; margin: 0; padding: 0; border: 0; border-radius: 2px; appearance: none; -webkit-appearance: none;
+  background: linear-gradient(to right, currentColor var(--progress), color-mix(in srgb, currentColor 30%, transparent) var(--progress));
+  accent-color: currentColor; cursor: pointer;
+}
+.voice-bar::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+.voice-bar::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: currentColor; }
+.voice-bar:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }
