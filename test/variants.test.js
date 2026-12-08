@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { join } = require('node:path');
+const { performance } = require('node:perf_hooks');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const { runComparison } = require('../tools/variants/compare');
@@ -27,6 +28,30 @@ test('TCP framing closes an oversized incomplete message', async () => {
   assert.match(error.message, /too long/);
 });
 
+test('TCP framing accepts a complete UTF-8 message at the byte limit', () => {
+  const stream = new PassThrough();
+  const output = [];
+  readLines(stream, (line) => output.push(line.toString('utf8')));
+
+  const text = 'é'.repeat(MAX_LINE_BYTES / 2);
+  const frame = Buffer.from(`${text}\n`);
+  stream.write(frame.subarray(0, MAX_LINE_BYTES - 1));
+  assert.deepEqual(output, []);
+  stream.end(frame.subarray(MAX_LINE_BYTES - 1));
+  assert.deepEqual(output, [text]);
+});
+
+test('TCP framing closes on empty or invalid UTF-8 messages', async () => {
+  for (const invalid of [Buffer.from('\n'), Buffer.from([0xc3, 0x28, 10])]) {
+    const stream = new PassThrough();
+    readLines(stream, () => assert.fail('Invalid frame or later frame was emitted'));
+    const rejected = once(stream, 'error');
+    stream.end(Buffer.concat([invalid, Buffer.from('later\n')]));
+    const [error] = await rejected;
+    assert.match(error.message, /nonempty UTF-8/);
+  }
+});
+
 test('both transport and topology comparisons deliver real round trips', async () => {
   for (const [comparison, modes] of [['udp-tcp', ['udp', 'tcp']], ['p2p-relay', ['direct', 'relay']]]) {
     const result = await runComparison(comparison, 25, 128);
@@ -44,6 +69,18 @@ test('both transport and topology comparisons deliver real round trips', async (
   }
   await assert.rejects(runComparison('unknown', 25, 128), /Usage/);
   await assert.rejects(runComparison('udp-tcp', 25, 1201), /Usage/);
+});
+
+test('comparison excludes replies observed past the deadline before the timeout callback', async (context) => {
+  let now = 0;
+  context.mock.method(performance, 'now', () => { now += 300; return now; });
+
+  const result = await runComparison('udp-tcp', 1, 8);
+  for (const transport of [result.tcp, result.udp]) {
+    assert.equal(transport.delivered, 0);
+    assert.equal(transport.meanRttMs, null);
+    assert.equal(transport.p95RttMs, null);
+  }
 });
 
 function startPeer(context, args) {

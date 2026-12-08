@@ -68,7 +68,7 @@ async function connectClient(fixture, protocol, id) {
   return {
     receive,
     token,
-    readyMs: performance.now() - start,
+    readyMs: receive.ready.receivedAt - start,
   };
 }
 
@@ -76,12 +76,19 @@ async function submit(fixture, protocol, sender, message, timeoutMs) {
   if (protocol === 'ws') {
     const frame = await sender.receive.request('send', message, { timeoutMs });
     if (frame.event !== 'accepted') throw new Error(frame.data.error?.code ?? frame.event);
-  } else {
-    const result = await requestJson(fixture.baseUrl, '/api/v1/messages', {
-      method: 'POST', token: sender.token, body: message, timeoutMs,
-    });
-    if (result.status !== 201) throw new Error(`HTTP ${result.status}: ${result.data.error?.code ?? 'send failed'}`);
+    return frame.receivedAt;
   }
+  const result = await requestJson(fixture.baseUrl, '/api/v1/messages', {
+    method: 'POST', token: sender.token, body: message, timeoutMs,
+  });
+  if (result.status !== 201) throw new Error(`HTTP ${result.status}: ${result.data.error?.code ?? 'send failed'}`);
+  return performance.now();
+}
+
+function timeWithinDeadline(label, startedAt, observedAt, timeoutMs) {
+  const elapsedMs = observedAt - startedAt;
+  if (elapsedMs > timeoutMs) throw new Error(`${label} exceeded the ${timeoutMs} ms deadline`);
+  return elapsedMs;
 }
 
 async function attemptMessage({ fixture, protocol, clients, sender, receivers, to, id, text, timeoutMs }) {
@@ -89,10 +96,10 @@ async function attemptMessage({ fixture, protocol, clients, sender, receivers, t
   const waits = receivers.map(receiver => clients.get(receiver).receive.next(
     frame => frame.event === 'message' && frame.data.message.clientMessageId === id,
     timeoutMs,
-  ).then(frame => frame.receivedAt - start));
+  ).then(frame => timeWithinDeadline('Recipient delivery', start, frame.receivedAt, timeoutMs)));
   const send = submit(fixture, protocol, clients.get(sender), {
     clientMessageId: id, to, payload: { kind: 'text', text },
-  }, timeoutMs).then(() => performance.now() - start);
+  }, timeoutMs).then(observedAt => timeWithinDeadline('Server acceptance', start, observedAt, timeoutMs));
   const [acceptance, ...deliveries] = await Promise.allSettled([send, ...waits]);
   return {
     acceptance: acceptance.status === 'fulfilled' ? acceptance.value : null,

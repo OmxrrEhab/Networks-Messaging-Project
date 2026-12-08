@@ -32,18 +32,18 @@ node --test test/variants.test.js
 
 - **UDP/TCP.** One sender and one echo endpoint exchange the same payload over a UDP socket or an established TCP stream. UDP retains the datagram boundary. TCP uses a newline frame delimiter and disables Nagle's algorithm on both ends.
 - **Direct/relay.** Both sides use the same TCP framing and echo endpoint. The direct path uses one persistent TCP stream between peers. The relay path uses two streams and a forwarding listener in the same Node process. It isolates the cost of an extra local TCP hop and forwarding from the work done by the full messaging application.
-- **Workload.** IPv4 loopback, equal application payload bytes, fixed message count, ten warmup round trips per variant, one outstanding round trip, and a 250 ms application deadline. Test sockets open before the measured phase. The sender requires an exact payload match before counting a reply.
+- **Workload.** IPv4 loopback, equal application payload bytes, fixed message count, ten warmup round trips per variant, one outstanding round trip, and a 250 ms application deadline. Test sockets open before the measured phase. The sender counts a reply only when the payload matches and its observed elapsed time is within the deadline.
 - **Metrics.** Mean and p95 round-trip time use the sender's monotonic clock and include successful rounds. The p95 is the nearest-rank sample at the 95th percentile. Delivered round trips per second divides successful replies by elapsed measured time, including any timeouts. Delivery percentage divides successful replies by attempts. These rates describe a serialized echo workload. Repeat test runs to account for normal scheduling variation.
 
 ## One observed loopback run
 
-Windows with Node.js v26.13.0. Each variant attempted 500 round trips with 256-byte application payloads. The test exercises local sockets and process scheduling. Physical Wi-Fi results depend on the devices, access point, and workload.
+2026-12-08 on Windows with Node.js v26.13.1. Each variant attempted 500 round trips with 256-byte application payloads. The test exercises local sockets and process scheduling. Physical Wi-Fi results depend on the devices, access point, and workload.
 
 | Variant | Replies | Mean RTT (ms) | p95 RTT (ms) | Replies/s |
 | --- | ---: | ---: | ---: | ---: |
-| TCP | 500/500 | 0.0682 | 0.0946 | 13,268 |
-| UDP | 500/500 | 0.0535 | 0.0691 | 17,590 |
-| Direct TCP peers | 500/500 | 0.0674 | 0.0988 | 13,457 |
-| Relayed TCP peers | 500/500 | 0.0918 | 0.1069 | 10,453 |
+| TCP | 500/500 | 0.0978 | 0.1862 | 9,369 |
+| UDP | 500/500 | 0.0674 | 0.1292 | 13,996 |
+| Direct TCP peers | 500/500 | 0.0944 | 0.1608 | 9,729 |
+| Relayed TCP peers | 500/500 | 0.1278 | 0.2323 | 7,549 |
 
 In these runs the datagram echo had lower mean RTT than TCP stream echo, and an extra relay hop raised mean RTT. Every reply arrived within the application deadline in this loopback run. UDP has no built-in delivery acknowledgement or retransmission. The matching echo here is an application-level response.

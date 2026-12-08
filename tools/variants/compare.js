@@ -18,7 +18,8 @@ function createProbe(send, onReply) {
       if (pending?.complete !== complete) return;
       pending = undefined;
       clearTimeout(timeout);
-      resolve(delivered ? performance.now() - started : null);
+      const elapsedMs = performance.now() - started;
+      resolve(delivered && elapsedMs <= TIMEOUT_MS ? elapsedMs : null);
     };
     const timeout = setTimeout(() => complete(false), TIMEOUT_MS);
     pending = { payload, complete };

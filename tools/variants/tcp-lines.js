@@ -1,3 +1,4 @@
+const { isUtf8 } = require('node:buffer');
 const { once } = require('node:events');
 const { createConnection } = require('node:net');
 
@@ -20,6 +21,10 @@ function readLines(socket, onLine) {
       const line = pending.length ? Buffer.concat([pending, segment]) : segment;
       if (delimiter < 0) {
         pending = line;
+        return;
+      }
+      if (line.length === 0 || !isUtf8(line)) {
+        socket.destroy(new Error('Incoming message must be nonempty UTF-8'));
         return;
       }
 
