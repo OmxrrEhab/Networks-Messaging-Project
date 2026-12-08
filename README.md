@@ -40,6 +40,8 @@ For the integrated server, copy `.env.example` to `.env`, set `MESSAGING_SERVICE
 3. Use the team's client to authenticate, select each transport, exchange messages, and test reconnection. Use different accounts on separate phones.
 4. If health works on the laptop and fails on the phones, check the listening address, firewall permissions for the private network, and Wi-Fi client isolation.
 
+For a fixture-only rehearsal, open `http://<laptop-ip>:3000/demo/chat` on both phones, using the configured port if it differs. Paste the `alice` token on one phone and the `bob` token on the other, then choose a transport and sign in. To rehearse replay, disconnect one phone, send it a message, and reconnect it without closing the page. The fixture chat keeps its received cursor for that page session.
+
 The fixture server supports HTTP for an isolated lab network. The integrated browser app should use HTTPS and a secure session cookie. An encrypted message payload protects message content. TLS protects session credentials and transport traffic.
 
 ### Manual protocol check
@@ -130,7 +132,7 @@ The automated harness tests the actual transports and mailbox using test identit
 | `server.js` | CLI setup, environment configuration, adapter startup, and shutdown. |
 | `server/` | HTTP/WS/SSE handlers, validated protocol, routing, stream registry, mailbox, and metrics. |
 | `test/` | Automated scenarios and test adapters. |
-| `tools/` | Fixture server, messaging benchmark, and separate UDP/TCP and peer-to-peer experiments. |
+| `tools/` | Fixture server and chat page, messaging benchmark, and separate UDP/TCP and peer-to-peer experiments. |
 | `docs/` | Requirements, handoff, workflow, evidence, and evaluation preparation. |
 | `.env.example`, `package.json`, `package-lock.json` | Local startup options, scripts, and dependency versions. |
 

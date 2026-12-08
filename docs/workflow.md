@@ -1,11 +1,11 @@
 # GitHub collaboration workflow
 
-Use the existing repository as the team workspace. Agree on the integration branch together and keep it ready for a demo. Each contributor creates and owns a separate feature branch. These are suggested branch names and have yet to be created.
+Use the existing repository as the team workspace. Agree on the integration branch together and keep it ready for a demo. Each contributor owns a separate feature branch. The Person A and Person C branch names below are suggestions.
 
-| Member | Suggested branch | Work area |
+| Member | Branch | Work area |
 | --- | --- | --- |
 | A | `feature/client-ui` | Mobile web and native clients, protocol adapters, local chat state, and web/native comparison |
-| B | `feature/server-networking` | Network server, protocol handlers, routing, delivery, metrics, networking tests |
+| B | `Networking(Omar)` | Network server, protocol handlers, routing, delivery, metrics, networking tests |
 | C | `feature/accounts-security` | Accounts, group membership, account/group storage, and client encryption primitives |
 
 ## Coordinate changes
