@@ -18,9 +18,21 @@ function createConnections({ mailbox, metrics, reauthenticate }) {
     connection.transport.close();
   }
 
+  async function refreshSession(connection) {
+    const session = await reauthenticate(connection.token);
+    if (!active.has(connection)) return false;
+    if (session.userId !== connection.userId) {
+      close(connection);
+      return false;
+    }
+    connection.expiresAt = session.expiresAt;
+    return true;
+  }
+
   async function pump(connection) {
     while (connection.pending && active.has(connection)) {
       connection.pending = false;
+      if (!await refreshSession(connection)) return;
       const page = mailbox.list(connection.userId, { after: connection.after, limit: 50 });
       for (const entry of page.entries) {
         if (!active.has(connection)) return;
@@ -77,14 +89,7 @@ function createConnections({ mailbox, metrics, reauthenticate }) {
         close(connection);
       } else if (!connection.checking) {
         connection.checking = true;
-        void reauthenticate(connection.token).then((session) => {
-          if (!active.has(connection)) return;
-          if (session.userId !== connection.userId) {
-            close(connection);
-            return;
-          }
-          connection.expiresAt = session.expiresAt;
-        }).catch(() => close(connection)).finally(() => {
+        void refreshSession(connection).catch(() => close(connection)).finally(() => {
           connection.checking = false;
         });
       }

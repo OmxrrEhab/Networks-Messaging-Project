@@ -20,6 +20,10 @@ function sendJson(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+function unauthorized() {
+  return new ProtocolError(401, 'unauthorized', 'A valid session is required');
+}
+
 function sessionToken(request) {
   const authorization = request.headers.authorization;
   if (authorization !== undefined) {
@@ -66,19 +70,27 @@ function webSocketTransport(socket) {
 }
 
 function sseTransport(response) {
-  let wasBlocked = false;
-  function emit(event, data, id) {
-    const fields = id === undefined ? '' : `id: ${id}\n`;
+  let pendingWrites = 0;
+  let finishedWrites = 0;
+  let lastBlockedAt;
+  function write(frame) {
     return new Promise((resolve, reject) => {
       if (response.destroyed || response.writableEnded) {
         reject(new Error('SSE connection closed'));
         return;
       }
-      response.write(`${fields}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, (error) => {
+      pendingWrites += 1;
+      response.write(frame, (error) => {
+        pendingWrites -= 1;
+        finishedWrites += 1;
         if (error) reject(error);
         else resolve();
       });
     });
+  }
+  function emit(event, data, id) {
+    const fields = id === undefined ? '' : `id: ${id}\n`;
+    return write(`${fields}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
   return {
     kind: 'sse',
@@ -88,10 +100,10 @@ function sseTransport(response) {
     close: () => response.destroy(),
     alive() {
       if (response.destroyed || response.writableEnded) return false;
-      const blocked = response.writableNeedDrain;
-      if (blocked && wasBlocked) return false;
-      wasBlocked = blocked;
-      if (!blocked) response.write(': heartbeat\n\n');
+      const blocked = pendingWrites > 0 || response.writableNeedDrain;
+      if (blocked && lastBlockedAt === finishedWrites) return false;
+      lastBlockedAt = blocked ? finishedWrites : undefined;
+      if (!blocked) void write(': heartbeat\n\n').catch(() => response.destroy());
       return true;
     },
   };
@@ -109,7 +121,7 @@ function createMessagingServer({
   const networkSockets = new Set();
   const connections = createConnections({ mailbox, metrics, reauthenticate: authenticate });
   const service = createMessagingService({
-    mailbox, userExists, groupMembers, metrics, notify: connections.notify, assertAvailable,
+    mailbox, userExists, groupMembers, metrics, notify: connections.notify,
   });
   let startPromise;
   let stopPromise;
@@ -122,11 +134,18 @@ function createMessagingServer({
 
   async function authenticate(token) {
     const result = token && await verifySession(token);
-    const expiresAt = result?.expiresAt ?? Infinity;
-    if (!result || typeof expiresAt !== 'number' || Number.isNaN(expiresAt) || expiresAt <= Date.now()) {
-      throw new ProtocolError(401, 'unauthorized', 'A valid session is required');
+    const expiresAt = result?.expiresAt;
+    if (!result || (expiresAt !== undefined && (!Number.isFinite(expiresAt) || expiresAt <= Date.now()))) {
+      throw unauthorized();
     }
-    return { userId: validateId(result.userId, 'userId'), expiresAt };
+    return { userId: validateId(result.userId, 'userId'), expiresAt: expiresAt ?? Infinity };
+  }
+
+  async function requireCurrentSession(token, userId) {
+    assertAvailable();
+    const current = await authenticate(token);
+    assertAvailable();
+    if (current.userId !== userId) throw unauthorized();
   }
 
   function errorDetails(error) {
@@ -200,13 +219,14 @@ function createMessagingServer({
       await connections.open(sseTransport(response), { userId, expiresAt }, token, after);
     } else if (isSend) {
       const command = validateSend(await readJson(request));
-      assertAvailable();
-      const receipt = await service.send(userId, command, 'post');
+      const checkSession = () => requireCurrentSession(token, userId);
+      await checkSession();
+      const receipt = await service.send(userId, command, 'post', checkSession);
       sendJson(response, receipt.duplicate ? 200 : 201, { receipt });
     } else if (ackPath) {
       const messageId = validateId(ackPath[1], 'messageId');
       objectWithKeys(await readJson(request), []);
-      assertAvailable();
+      await requireCurrentSession(token, userId);
       sendJson(response, 200, { ack: service.acknowledge(userId, messageId) });
     } else if (isHistory) {
       sendJson(response, 200, service.history(userId, getPage(url.searchParams)));
@@ -218,6 +238,7 @@ function createMessagingServer({
   function onHttp(request, response) {
     response.on('error', () => response.destroy());
     void handleHttp(request, response).catch((error) => {
+      if (response.destroyed) return;
       const details = errorDetails(error);
       if (response.headersSent) {
         response.destroy();
@@ -233,6 +254,8 @@ function createMessagingServer({
 
   function attachSocket(socket, token, session, after) {
     const transport = webSocketTransport(socket);
+    const { userId } = session;
+    const checkSession = () => requireCurrentSession(token, userId);
     socket.on('error', () => transport.close());
     let commands = Promise.resolve();
     let queued = 0;
@@ -252,22 +275,18 @@ function createMessagingServer({
             requestId = value.requestId;
           }
           const data = socketOperation(value);
-          const current = await authenticate(token);
-          assertAvailable();
-          if (current.userId !== session.userId) {
-            throw new ProtocolError(401, 'unauthorized', 'A valid session is required');
-          }
+          await checkSession();
           if (socket.readyState !== WebSocket.OPEN) return;
 
           switch (value.op) {
             case 'send':
-              await transport.emit('accepted', { requestId, receipt: await service.send(current.userId, data, 'ws') });
+              await transport.emit('accepted', { requestId, receipt: await service.send(userId, data, 'ws', checkSession) });
               break;
             case 'ack':
-              await transport.emit('acked', { requestId, ack: service.acknowledge(current.userId, data) });
+              await transport.emit('acked', { requestId, ack: service.acknowledge(userId, data) });
               break;
             case 'history':
-              await transport.emit('history', { requestId, ...service.history(current.userId, data) });
+              await transport.emit('history', { requestId, ...service.history(userId, data) });
               break;
             case 'ping':
               await transport.emit('pong', { requestId });

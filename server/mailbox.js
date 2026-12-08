@@ -21,32 +21,36 @@ function readEntry(row) {
 function createMailbox(filename) {
   const database = new DatabaseSync(filename);
   try {
-    database.exec(`
-      PRAGMA busy_timeout = 5000;
-      PRAGMA foreign_keys = ON;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS messages (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        id TEXT NOT NULL UNIQUE,
-        client_message_id TEXT NOT NULL,
-        sender_id TEXT NOT NULL,
-        destination TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        accepted_at TEXT NOT NULL,
-        UNIQUE (sender_id, client_message_id)
-      );
-      CREATE TABLE IF NOT EXISTS mailbox (
-        user_id TEXT NOT NULL,
-        sequence INTEGER NOT NULL REFERENCES messages(sequence),
-        acknowledged_at TEXT,
-        PRIMARY KEY (user_id, sequence)
-      ) WITHOUT ROWID;
-    `);
+    return initializeMailbox(database);
   } catch (error) {
     database.close();
     throw error;
   }
+}
+
+function initializeMailbox(database) {
+  database.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    CREATE TABLE IF NOT EXISTS messages (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      client_message_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      accepted_at TEXT NOT NULL,
+      UNIQUE (sender_id, client_message_id)
+    );
+    CREATE TABLE IF NOT EXISTS mailbox (
+      user_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL REFERENCES messages(sequence),
+      acknowledged_at TEXT,
+      PRIMARY KEY (user_id, sequence)
+    ) WITHOUT ROWID;
+  `);
 
   const byClientId = database.prepare(`
     SELECT m.*, b.acknowledged_at FROM messages m

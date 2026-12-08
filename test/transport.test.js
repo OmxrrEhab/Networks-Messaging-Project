@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { mkdtemp, rmdir, unlink } = require('node:fs/promises');
+const { ServerResponse, request } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -276,11 +277,13 @@ test('expired or revoked sessions close their streams and keep other sessions ac
       if (token === 'alice-session') return { userId: 'alice' };
       if (token === 'bob-session' && !revoked) return { userId: 'bob' };
       if (token === 'expired') return { userId: 'bob', expiresAt: Date.now() - 1000 };
+      if (token === 'invalid-expiry') return { userId: 'bob', expiresAt: null };
       return null;
     },
   });
   t.after(() => fixture.stop());
   await assert.rejects(openEventStream(fixture.baseUrl, { token: 'expired' }), /401/u);
+  await assert.rejects(openEventStream(fixture.baseUrl, { token: 'invalid-expiry' }), /401/u);
   const [alice, bobWs, bobSse] = await Promise.all([
     openWebSocket(fixture.baseUrl, { token: 'alice-session' }),
     openWebSocket(fixture.baseUrl, { token: 'bob-session' }),
@@ -318,4 +321,171 @@ test('browser session cookies work on both transports with the same origin', { t
   });
   assert.equal(sent.status, 201);
   assert.equal((await sse.next(byClientId('same-origin'))).data.message.id, sent.data.receipt.messageId);
+});
+
+test('sessions revoked while the directory resolves cannot commit HTTP or WS sends', { timeout: 10000 }, async t => {
+  const directoryStarted = Promise.withResolvers();
+  const directoryResult = Promise.withResolvers();
+  let lookups = 0;
+  let revoked = false;
+  const fixture = await startFixture({
+    verifySession(token) {
+      if (token === 'bob-session') return { userId: 'bob' };
+      return token === 'alice-session' && !revoked ? { userId: 'alice' } : null;
+    },
+    userExists() {
+      if (++lookups === 2) directoryStarted.resolve();
+      return directoryResult.promise;
+    },
+  });
+  t.after(() => fixture.stop());
+  const alice = await openWebSocket(fixture.baseUrl, { token: 'alice-session' });
+  const results = Promise.all([
+    requestJson(fixture.baseUrl, '/api/v1/messages', {
+      method: 'POST', token: 'alice-session', body: textMessage('revoked-post'),
+    }),
+    alice.request('send', textMessage('revoked-ws')),
+  ]);
+  await directoryStarted.promise;
+  revoked = true;
+  directoryResult.resolve(true);
+  const [http, ws] = await results;
+  assert.equal(http.status, 401);
+  assert.equal(http.data.error.code, 'unauthorized');
+  assert.equal(ws.event, 'error');
+  assert.equal(ws.data.error.code, 'unauthorized');
+  const bobHistory = await requestJson(fixture.baseUrl, '/api/v1/history', { token: 'bob-session' });
+  assert.deepEqual(bobHistory.data.entries, []);
+});
+
+test('a session revoked while a POST body streams cannot acknowledge a message', { timeout: 10000 }, async t => {
+  const bodyStarted = Promise.withResolvers();
+  let revoked = false;
+  const fixture = await startFixture({
+    verifySession(token) {
+      if (token === 'alice-session') return { userId: 'alice' };
+      if (token === 'bob-session' && !revoked) {
+        bodyStarted.resolve();
+        return { userId: 'bob' };
+      }
+      return null;
+    },
+  });
+  t.after(() => fixture.stop());
+  const seeded = await requestJson(fixture.baseUrl, '/api/v1/messages', {
+    method: 'POST', token: 'alice-session', body: textMessage('ack-target'),
+  });
+  assert.equal(seeded.status, 201);
+  const path = `/api/v1/messages/${seeded.data.receipt.messageId}/ack`;
+  const ackResult = Promise.withResolvers();
+  const ack = request(new URL(path, fixture.baseUrl), {
+    method: 'POST', headers: { Authorization: 'Bearer bob-session', 'Content-Type': 'application/json' },
+  }, (response) => {
+    response.on('error', ackResult.reject);
+    response.on('end', () => ackResult.resolve(response.statusCode));
+    response.resume();
+  });
+  ack.on('error', ackResult.reject);
+  ack.write('{');
+  await bodyStarted.promise;
+  revoked = true;
+  ack.end('}');
+  assert.equal(await ackResult.promise, 401);
+  revoked = false;
+  const bobHistory = await requestJson(fixture.baseUrl, '/api/v1/history', { token: 'bob-session' });
+  assert.equal(bobHistory.data.entries[0].acknowledgedAt, null);
+});
+
+test('revoked WS and SSE subscribers receive no new delivery before the next heartbeat', { timeout: 10000 }, async t => {
+  let revoked = false;
+  const fixture = await startFixture({
+    heartbeatMs: 60_000,
+    verifySession(token) {
+      if (token === 'alice-session') return { userId: 'alice' };
+      return token === 'bob-session' && !revoked ? { userId: 'bob' } : null;
+    },
+  });
+  t.after(() => fixture.stop());
+  const bobAuth = { token: 'bob-session' };
+  const [ws, sse] = await Promise.all([openWebSocket(fixture.baseUrl, bobAuth), openEventStream(fixture.baseUrl, bobAuth)]);
+  const send = (id) => requestJson(fixture.baseUrl, '/api/v1/messages', {
+    method: 'POST', token: 'alice-session', body: textMessage(id),
+  });
+  assert.equal((await send('before-revoke')).status, 201);
+  await Promise.all([ws.next(byClientId('before-revoke')), sse.next(byClientId('before-revoke'))]);
+  revoked = true;
+  assert.equal((await send('after-revoke')).status, 201);
+  await Promise.all([
+    assert.rejects(ws.next(byClientId('after-revoke'), 1000), /closed/u),
+    assert.rejects(sse.next(byClientId('after-revoke'), 1000), /closed|ended/u),
+  ]);
+  revoked = false;
+  const bobHistory = await requestJson(fixture.baseUrl, '/api/v1/history', bobAuth);
+  assert.deepEqual(bobHistory.data.entries.map(({ message }) => message.clientMessageId), ['before-revoke', 'after-revoke']);
+});
+
+test('HTTP validates media type, UTF-8 and the streamed request size', { timeout: 10000 }, async t => {
+  const fixture = await startFixture();
+  t.after(() => fixture.stop());
+  const url = new URL('/api/v1/messages', fixture.baseUrl);
+  const headers = { Authorization: `Bearer ${fixture.token('alice')}` };
+  const media = await fetch(url, { method: 'POST', headers, body: '{}' });
+  assert.equal(media.status, 415);
+  assert.equal((await media.json()).error.code, 'unsupported_media_type');
+
+  const invalidUtf8 = await requestJson(fixture.baseUrl, url.pathname, {
+    method: 'POST', token: fixture.token('alice'), raw: Uint8Array.of(0xff),
+  });
+  assert.equal(invalidUtf8.status, 400);
+  assert.equal(invalidUtf8.data.error.message, 'Use valid UTF-8');
+
+  const streamed = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(64 * 1024));
+      controller.enqueue(Uint8Array.of(0x20));
+      controller.close();
+    },
+  });
+  const tooLarge = await fetch(url, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: streamed, duplex: 'half',
+  });
+  assert.equal(tooLarge.status, 413);
+  assert.equal((await tooLarge.json()).error.code, 'request_too_large');
+  assert.equal((await httpSend(fixture, 'alice', textMessage('valid-after-body-errors'))).status, 201);
+});
+
+test('WS and SSE share connection capacity and release it on disconnect', { timeout: 10000 }, async t => {
+  const fixture = await startFixture({ maxConnections: 2 });
+  t.after(() => fixture.stop());
+  const [ws, sse] = await Promise.all([connect(fixture, 'alice', 'ws'), connect(fixture, 'bob', 'sse')]);
+  await assert.rejects(connect(fixture, 'carol', 'ws'), /503/u);
+  await assert.rejects(connect(fixture, 'carol', 'sse'), /503/u);
+  await ws.close(true);
+  await expectActiveCount(fixture, 1);
+  const replacement = await connect(fixture, 'carol', 'sse');
+  assert.equal(replacement.ready.data.userId, 'carol');
+  assert.deepEqual((await expectActiveCount(fixture, 2)).activeConnections, { ws: 0, sse: 2, total: 2 });
+  await sse.close();
+});
+
+test('a stalled SSE write below the high-water mark is closed while WS stays live', { timeout: 10000 }, async t => {
+  const fixture = await startFixture({ heartbeatMs: 50 });
+  t.after(() => fixture.stop());
+  const bobToken = fixture.token('bob');
+  const originalWrite = ServerResponse.prototype.write;
+  t.mock.method(ServerResponse.prototype, 'write', function (chunk, ...args) {
+    if (this.req.headers.authorization === `Bearer ${bobToken}` &&
+        typeof chunk === 'string' && chunk.includes('event: message\n')) {
+      const callback = args.at(-1);
+      this.once('close', () => callback(new Error('Simulated stalled write')));
+      return true;
+    }
+    return originalWrite.call(this, chunk, ...args);
+  });
+
+  const [alice, bob] = await Promise.all([connect(fixture, 'alice', 'ws'), connect(fixture, 'bob', 'sse')]);
+  assert.equal((await alice.request('send', textMessage('stall-bob'))).event, 'accepted');
+  await assert.rejects(bob.next(byClientId('stall-bob'), 1000), /closed|ended/u);
+  assert.equal((await alice.request('ping')).event, 'pong');
+  assert.deepEqual((await expectActiveCount(fixture, 1)).activeConnections, { ws: 1, sse: 0, total: 1 });
 });

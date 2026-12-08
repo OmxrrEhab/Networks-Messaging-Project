@@ -3,7 +3,7 @@
 const { ProtocolError, validateId } = require('./protocol');
 
 function createMessagingService({
-  mailbox, userExists, groupMembers, metrics, notify, assertAvailable,
+  mailbox, userExists, groupMembers, metrics, notify,
 }) {
   function conflict() {
     return new ProtocolError(409, 'id_conflict', 'Message identifier already used with different content');
@@ -18,7 +18,7 @@ function createMessagingService({
     };
   }
 
-  async function send(senderId, command, transport) {
+  async function send(senderId, command, transport, checkSession) {
     const { clientMessageId, to, payload } = command;
     const existing = mailbox.findByClientId(senderId, clientMessageId);
     if (existing) {
@@ -33,16 +33,18 @@ function createMessagingService({
 
     let recipientIds;
     if (to.kind === 'group') {
-      recipientIds = await groupMembers(to.id, senderId);
-      if (!Array.isArray(recipientIds) || !recipientIds.includes(senderId)) {
-        throw new ProtocolError(404, 'not_found', 'Group unavailable');
+      const members = await groupMembers(to.id, senderId);
+      if (Array.isArray(members) && members.includes(senderId)) {
+        recipientIds = Array.from(members, (id) => validateId(id, 'group member'));
       }
-      recipientIds.forEach((id) => validateId(id, 'group member'));
-    } else {
-      if (!await userExists(to.id)) throw new ProtocolError(404, 'not_found', 'User unavailable');
+    } else if (await userExists(to.id) === true) {
       recipientIds = [to.id];
     }
-    assertAvailable();
+    await checkSession();
+    if (!recipientIds) {
+      const target = to.kind === 'group' ? 'Group' : 'User';
+      throw new ProtocolError(404, 'not_found', `${target} unavailable`);
+    }
 
     let result;
     try {

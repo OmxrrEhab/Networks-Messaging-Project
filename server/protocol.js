@@ -154,6 +154,6 @@ function socketOperation(value) {
 }
 
 module.exports = {
-  MAX_REQUEST_BYTES, PAGE_SIZE, ProtocolError, invalid, validateId, objectWithKeys,
+  MAX_REQUEST_BYTES, ProtocolError, invalid, validateId, objectWithKeys,
   validateSend, parseJson, readJson, getPage, socketOperation,
 };
