@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fixture chat</title>
+  <script src="/demo/chat.js" defer></script>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, sans-serif;
+      line-height: 1.5;
+      color: #182d2a;
+      background: #edf4f0;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100%, 38rem); margin: auto; padding: 1.25rem 0.875rem 2rem; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 1.875rem; line-height: 1.2; }
+    h2 { font-size: 1rem; }
+    header { margin-block-end: 1rem; }
+    #identity { color: #405a55; }
+
+    section {
+      background: #fff;
+      border: 1px solid #cbd9d3;
+      border-radius: 0.875rem;
+      padding: 1rem;
+      margin-block-end: 0.75rem;
+    }
+
+    .field { display: grid; gap: 0.25rem; min-width: 0; }
+    label { font-size: 0.875rem; font-weight: 650; }
+
+    input, select, textarea, button {
+      min-height: 2.75rem;
+      min-width: 0;
+      border: 1px solid #819c92;
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.625rem;
+      font: inherit;
+      color: inherit;
+      background: #fff;
+    }
+
+    input, select, textarea { width: 100%; }
+    textarea { resize: vertical; }
+    button { cursor: pointer; font-weight: 650; }
+    button:disabled { cursor: default; color: #576863; background: #e5ede9; }
+    button.primary:not(:disabled) { color: #fff; background: #19624e; border-color: #19624e; }
+    :focus-visible { outline: 3px solid #2a755f; outline-offset: 2px; }
+
+    .with-button {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: end;
+      gap: 0.5rem;
+    }
+
+    .connection { margin-block-start: 0.875rem; }
+    #status { color: #405a55; margin-block-start: 0.625rem; overflow-wrap: anywhere; }
+
+    #messages {
+      display: grid;
+      gap: 0.5rem;
+      align-content: start;
+      min-height: 5rem;
+      max-height: 40vh;
+      margin: 0.5rem 0 0.875rem;
+      padding: 0.5rem;
+      overflow: auto;
+      list-style: none;
+      border: 1px solid #d2dfd8;
+      border-radius: 0.5rem;
+      background: #f5f8f6;
+    }
+
+    #messages:empty::before { content: "Messages will appear here."; color: #405a55; }
+
+    #messages li {
+      min-width: 0;
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.625rem;
+      background: #e1ede7;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+
+    #messages li.outgoing { background: #cce6da; }
+    #messages strong { display: block; margin-block-end: 0.125rem; }
+
+    #message-form { display: grid; gap: 0.75rem; }
+    #send { justify-self: end; }
+    noscript { display: block; margin-block-start: 0.75rem; }
+
+    @media (max-width: 21rem) {
+      .with-button { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Fixture chat</h1>
+      <p id="identity">Signed out</p>
+    </header>
+
+    <section aria-label="Session and connection">
+      <form id="session-form" method="post">
+        <div class="with-button">
+          <div class="field">
+            <label for="token">Fixture token</label>
+            <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+          </div>
+          <button class="primary" type="submit">Sign in</button>
+        </div>
+      </form>
+
+      <div class="connection with-button">
+        <div class="field">
+          <label for="transport">Transport</label>
+          <select id="transport">
+            <option value="ws">WebSocket</option>
+            <option value="sse">POST/SSE</option>
+          </select>
+        </div>
+        <button id="connection-toggle" type="button" disabled>Reconnect</button>
+      </div>
+
+      <p id="status" role="status">Paste a fixture token to connect.</p>
+      <noscript>Enable JavaScript to connect and send messages.</noscript>
+    </section>
+
+    <section aria-labelledby="messages-heading">
+      <h2 id="messages-heading">Messages</h2>
+      <ol id="messages" role="list" tabindex="0" aria-live="polite" aria-relevant="additions"></ol>
+
+      <form id="message-form" method="post">
+        <div class="field">
+          <label for="recipient">To</label>
+          <select id="recipient" name="recipient">
+            <option value="alice">alice</option>
+            <option value="bob">bob</option>
+            <option value="charlie">charlie</option>
+            <option value="team">team (group)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="message">Message</label>
+          <textarea id="message" name="message" rows="2" required></textarea>
+        </div>
+        <button id="send" class="primary" type="submit" disabled>Send message</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

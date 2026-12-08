@@ -1,3 +1,12 @@
 node_modules/
 .env
-*.db
+.env.*
+!.env.example
+*.log
+coverage/
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.pem
+*.key
