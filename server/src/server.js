@@ -74,6 +74,29 @@ function addConnection(userId, send) {
 }
 
 /* =========================================================
+   Logout: close the live connections opened with that token.
+   Without this, a logged-out token's open WebSocket / SSE stream
+   would keep receiving messages until it disconnected by itself.
+   ========================================================= */
+
+const closersByToken = new Map(); // token → Set of functions that close one connection
+
+/** Remember how to close a connection opened with `token`. Returns a function that forgets it. */
+function trackToken(token, close) {
+  if (!closersByToken.has(token)) closersByToken.set(token, new Set());
+  const mine = closersByToken.get(token);
+  mine.add(close);
+  return () => {
+    mine.delete(close);
+    if (mine.size === 0) closersByToken.delete(token);
+  };
+}
+
+function closeConnectionsOf(token) {
+  for (const close of [...(closersByToken.get(token) || [])]) close();
+}
+
+/* =========================================================
    Frame handlers shared by BOTH protocols
    ========================================================= */
 
@@ -171,9 +194,12 @@ async function api(req, res, url, me) {
   switch (route) {
     case 'GET /api/me':
       return json(res, 200, me);
-    case 'POST /api/logout':
-      db.logout(tokenOf(req, url));
+    case 'POST /api/logout': {
+      const token = tokenOf(req, url);
+      db.logout(token);           // the token stops working for new requests...
+      closeConnectionsOf(token);  // ...and its open WebSocket / SSE connections are closed
       return json(res, 200, { ok: true });
+    }
     case 'GET /api/users':
       return json(res, 200, usersWithPresence());
     case 'GET /api/conversations':
@@ -229,7 +255,7 @@ async function api(req, res, url, me) {
 }
 
 /** Protocol 2, receiving half: one long-lived response, one "data:" line per frame. */
-function openSse(req, res, me) {
+function openSse(req, res, me, token) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -240,10 +266,19 @@ function openSse(req, res, me) {
   const send = (frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
   const remove = addConnection(me.id, send);
   const ping = setInterval(() => res.write(': ping\n\n'), 15000); // keep NATs / proxies from closing it
-  req.on('close', () => {
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return; // runs once, whether the phone left or the user logged out
+    closed = true;
     clearInterval(ping);
     remove();
+    untrack();
+  };
+  const untrack = trackToken(token, () => {
+    cleanup();
+    res.end(); // logout: end the stream
   });
+  req.on('close', cleanup);
 }
 
 /* ---------- static files (the web app) ---------- */
@@ -281,8 +316,9 @@ async function handleRequest(req, res) {
   const url = new URL(req.url, 'http://localhost');
   stats.httpRequests++;
   try {
-    const me = db.userFromToken(tokenOf(req, url));
-    if (url.pathname === '/sse') return me ? openSse(req, res, me) : json(res, 401, { error: 'Not logged in' });
+    const token = tokenOf(req, url);
+    const me = db.userFromToken(token);
+    if (url.pathname === '/sse') return me ? openSse(req, res, me, token) : json(res, 401, { error: 'Not logged in' });
     if (url.pathname.startsWith('/api/')) return await api(req, res, url, me);
     return serveStatic(res, url);
   } catch (err) {
@@ -307,11 +343,13 @@ function acceptWebSockets(srv) {
 }
 
 wss.on('connection', (socket, req) => {
-  const me = db.userFromToken(new URL(req.url, 'http://localhost').searchParams.get('token'));
+  const token = new URL(req.url, 'http://localhost').searchParams.get('token');
+  const me = db.userFromToken(token);
   if (!me) return socket.close(4001, 'Not logged in');
 
   const send = (frame) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(frame));
   const remove = addConnection(me.id, send);
+  const untrack = trackToken(token, () => socket.close(4001, 'Logged out'));
 
   // Detect dead phones (Wi-Fi gone without a goodbye): ping every 20 s.
   socket.isAlive = true;
@@ -335,7 +373,10 @@ wss.on('connection', (socket, req) => {
     }
   });
 
-  socket.on('close', remove);
+  socket.on('close', () => {
+    remove();
+    untrack();
+  });
   socket.on('error', () => socket.close());
 });
 
@@ -362,6 +403,7 @@ function statsSnapshot() {
     messagesSinceStart: stats.messages,
     p2pSignalsRelayed: stats.signals,
     httpRequests: stats.httpRequests,
+    storage: db.storageStats(), // users, chats, groups, stored messages... (from the database)
   };
 }
 

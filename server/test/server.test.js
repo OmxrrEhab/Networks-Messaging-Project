@@ -59,7 +59,7 @@ test('register, chat over both protocols, receipts, presence, persistence', asyn
     const a = await call('POST', '/api/register', null, { username: 'alice', password: 'pw1234', displayName: 'Alice' });
     const b = await call('POST', '/api/register', null, { username: 'bob', password: 'pw1234', displayName: 'Bob' });
     assert.equal(a.status, 201);
-    assert.equal((await call('POST', '/api/register', null, { username: 'alice', password: 'xxxx' })).status, 409);
+    assert.equal((await call('POST', '/api/register', null, { username: 'alice', password: 'xxxxxx' })).status, 409);
     assert.equal((await call('POST', '/api/login', null, { username: 'alice', password: 'wrong' })).status, 401);
     const login = await call('POST', '/api/login', null, { username: 'ALICE', password: 'pw1234' });
     assert.equal(login.status, 200);
