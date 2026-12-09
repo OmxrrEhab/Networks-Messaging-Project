@@ -6,7 +6,7 @@
  *
  * Tables
  *   users          id, username, display_name, password_hash, salt, created_at, last_seen
- *   sessions       token → user_id            (login tokens, survive restarts)
+ *   sessions       token → user_id            (login tokens, survive restarts, expire after 30 days)
  *   conversations  id, type ('private'|'group'), name, created_at
  *   members        conversation_id, user_id
  *   messages       message_id (PK = no duplicates), conversation_id, sender…, text,
@@ -88,6 +88,16 @@ db.exec(`
 
 const MAX_PINS = 3; // like WhatsApp
 
+// A login token works for 30 days, then the user has to log in again.
+// (A stolen token stops working on its own; POST /api/logout ends it at once.)
+const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+const sessionCutoff = () => Date.now() - SESSION_LIFETIME_MS; // sessions created before this are expired
+
+// Expired sessions are useless: remove them at start-up so the table doesn't grow forever.
+db.prepare('DELETE FROM sessions WHERE created_at <= ?').run(sessionCutoff());
+
+const MIN_PASSWORD = 6;
+
 // Voice messages (added later): an older chat.db gets the new columns here.
 // Existing messages become kind 'text'.
 const messageColumns = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
@@ -142,7 +152,7 @@ const toUser = (row) => row && { id: row.id, username: row.username, displayName
 function register({ username, password, displayName }) {
   username = String(username || '').trim().toLowerCase();
   if (!/^[a-z0-9_.]{3,20}$/.test(username)) throw new ClientError(400, 'Username: 3–20 letters, numbers, _ or .');
-  if (String(password || '').length < 4) throw new ClientError(400, 'Password: at least 4 characters');
+  if (String(password || '').length < MIN_PASSWORD) throw new ClientError(400, `Password: at least ${MIN_PASSWORD} characters`);
   if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) throw new ClientError(409, 'Username already taken');
 
   const salt = crypto.randomBytes(16).toString('hex');
@@ -172,9 +182,12 @@ function createSession(userId) {
   return token;
 }
 
+/** Who owns this token? null if the token is unknown, logged out, or older than 30 days. */
 function userFromToken(token) {
   if (!token) return null;
-  return toUser(db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(token));
+  return toUser(db.prepare(`
+    SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token = ? AND s.created_at > ?`).get(token, sessionCutoff()));
 }
 
 function logout(token) {
