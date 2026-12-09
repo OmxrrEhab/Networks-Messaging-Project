@@ -414,8 +414,26 @@ function storeReceipt(userId, conversationId, messageIds, status) {
   });
 }
 
+/* ---------------- statistics ---------------- */
+
+/** What is stored right now, for GET /api/stats (the server's monitoring numbers). */
+function storageStats() {
+  const count = (sql, ...params) => db.prepare(sql).get(...params).n;
+  return {
+    users: count('SELECT COUNT(*) AS n FROM users'),
+    privateChats: count("SELECT COUNT(*) AS n FROM conversations WHERE type = 'private'"),
+    groups: count("SELECT COUNT(*) AS n FROM conversations WHERE type = 'group'"),
+    storedMessages: count('SELECT COUNT(*) AS n FROM messages'),
+    voiceMessages: count("SELECT COUNT(*) AS n FROM messages WHERE kind = 'voice'"),
+    encryptedMessages: count('SELECT COUNT(*) AS n FROM messages WHERE encrypted = 1'),
+    activeSessions: count('SELECT COUNT(*) AS n FROM sessions WHERE created_at > ?', sessionCutoff()),
+    databaseBytes: fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0,
+  };
+}
+
 module.exports = {
   ClientError,
+  storageStats,
   register, login, logout, userFromToken, listUsers, getUser, setLastSeen,
   getConversation, conversationsOf, setPinned, isMember, getOrCreatePrivate, createGroup, contactsOf,
   storeMessage, messagesOf, missedSince, storeReceipt,

@@ -89,6 +89,17 @@ test('logout ends the token and closes its WebSocket and SSE connections', async
   assert.equal((await call('GET', '/api/me', token)).status, 401, 'token should no longer work');
 });
 
+test('GET /api/stats includes what is stored in the database', async () => {
+  const { body: { token } } = await call('POST', '/api/register', null, { username: 'statsuser', password: 'secret1' });
+  const { status, body } = await call('GET', '/api/stats', token);
+  assert.equal(status, 200);
+  assert.ok(body.storage.users >= 1);
+  assert.ok(body.storage.activeSessions >= 1);
+  for (const key of ['privateChats', 'groups', 'storedMessages', 'databaseBytes']) {
+    assert.equal(typeof body.storage[key], 'number', key);
+  }
+});
+
 test('logging out one device leaves the same user\'s other login working', async () => {
   await call('POST', '/api/register', null, { username: 'twophones', password: 'secret1' });
   const phone1 = (await call('POST', '/api/login', null, { username: 'twophones', password: 'secret1' })).body.token;

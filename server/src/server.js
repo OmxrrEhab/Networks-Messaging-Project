@@ -403,6 +403,7 @@ function statsSnapshot() {
     messagesSinceStart: stats.messages,
     p2pSignalsRelayed: stats.signals,
     httpRequests: stats.httpRequests,
+    storage: db.storageStats(), // users, chats, groups, stored messages... (from the database)
   };
 }
 
