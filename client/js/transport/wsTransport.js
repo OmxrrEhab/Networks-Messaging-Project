@@ -17,11 +17,12 @@
 
 import { CONFIG } from '../config.js';
 import { BaseTransport } from './baseTransport.js';
+import { uuid } from '../ui/dom.js';
 
 export class WebSocketTransport extends BaseTransport {
-  constructor(token) {
+  constructor(userId) {
     super();
-    this.token = token;
+    this.userId = userId;
     this.label = 'WebSocket';
     this.socket = null;
     this.retryDelay = CONFIG.RECONNECT_MIN_MS;
@@ -33,17 +34,19 @@ export class WebSocketTransport extends BaseTransport {
     this.stopped = false;
     this.setStatus('connecting');
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    const url = `${scheme}://${location.host}${CONFIG.WS_PATH}?token=${encodeURIComponent(this.token)}`;
+    const url = `${scheme}://${location.host}${CONFIG.WS_PATH}?user=${encodeURIComponent(this.userId)}`;
 
     const socket = new WebSocket(url);
     this.socket = socket;
 
     socket.onopen = () => {
+      if (this.socket !== socket) return;
       this.retryDelay = CONFIG.RECONNECT_MIN_MS; // reset back-off after a good connection
       this.setStatus('online');
     };
 
     socket.onmessage = (event) => {
+      if (this.socket !== socket) return;
       let frame;
       try {
         frame = JSON.parse(event.data);
@@ -54,9 +57,10 @@ export class WebSocketTransport extends BaseTransport {
       this.receive(frame);
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (this.socket !== socket) return; // an old socket we already replaced
       this.setStatus('offline');
+      if (event.code === 4001) return this.onFrame({ type: 'sessionExpired' });
       this.scheduleReconnect();
     };
 
@@ -78,26 +82,31 @@ export class WebSocketTransport extends BaseTransport {
   }
 
   send(frame) {
-    if (this.status !== 'online' || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('Not connected'));
-    }
-    const ackPromise = this.waitForAck(frame.payload.messageId);
-    this.socket.send(JSON.stringify(frame));
-    return ackPromise;
+    return this.sendFrame(frame, frame.payload.messageId);
   }
 
   /** P2P signaling (offer / answer / candidates), relayed by the server. */
   sendSignal(frame) {
-    return this.sendReceipt(frame);
+    return this.sendFrame(frame);
   }
 
-  /** Receipts need no ack: if they get lost, the phone sends them again later. */
+  /** Wait for confirmation so a lost receipt can be retried. */
   sendReceipt(frame) {
-    if (this.status !== 'online' || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('Not connected'));
+    const requestId = uuid();
+    return this.sendFrame({ ...frame, requestId }, requestId);
+  }
+
+  async sendFrame(frame, requestId) {
+    if (this.status !== 'online' || this.socket?.readyState !== WebSocket.OPEN) throw new Error('Not connected');
+    const data = JSON.stringify(frame);
+    const ack = requestId && this.waitForAck(requestId);
+    try {
+      this.socket.send(data);
+    } catch (err) {
+      if (!ack) throw err;
+      this.failAllPending(err.message);
     }
-    this.socket.send(JSON.stringify(frame));
-    return Promise.resolve();
+    return ack;
   }
 
   disconnect() {

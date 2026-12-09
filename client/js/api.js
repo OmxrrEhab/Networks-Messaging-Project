@@ -13,26 +13,26 @@
 import { CONFIG } from './config.js';
 import { mockBackend } from './mockBackend.js';
 
-const TOKEN_KEY = 'chat_token';
-// sessionStorage = one login per TAB (so two tabs can be two users in mock mode)
-let token = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
-
-export function getToken() {
-  return token;
-}
-
-export function setToken(newToken) {
-  token = newToken;
-  if (newToken) {
-    sessionStorage.setItem(TOKEN_KEY, newToken);
-    localStorage.setItem(TOKEN_KEY, newToken); // remember me on this phone
-  } else {
-    sessionStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(TOKEN_KEY);
-  }
-}
-
 const isMock = () => CONFIG.MODE === 'mock';
+const MOCK_TOKEN_KEY = 'chat_mock_token';
+let token = isMock() ? sessionStorage.getItem(MOCK_TOKEN_KEY) : null;
+let accountId = null;
+
+if (!isMock()) {
+  // Earlier versions kept bearer credentials in both storage areas.
+  sessionStorage.removeItem('chat_token');
+  localStorage.removeItem('chat_token');
+}
+
+export const getToken = () => token;
+
+export function setSession(user, mockToken) {
+  accountId = user?.id ?? null;
+  if (!isMock()) return;
+  token = mockToken ?? null;
+  if (token) sessionStorage.setItem(MOCK_TOKEN_KEY, token);
+  else sessionStorage.removeItem(MOCK_TOKEN_KEY);
+}
 
 /** Pretend the network takes a little time, so loading states are visible. */
 const fakeDelay = (fn) =>
@@ -51,34 +51,35 @@ async function http(method, path, body) {
   const res = await fetch(CONFIG.API_BASE + path, {
     method,
     headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body && { 'Content-Type': 'application/json' }),
+      ...(accountId && { 'X-Chat-User': accountId }),
     },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(8000),
   });
   let data = null;
   try {
     data = await res.json();
   } catch { /* empty body */ }
-  if (!res.ok) throw new Error(data?.error || `Server error ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data?.error || `Server error ${res.status}`), { status: res.status });
   return data;
 }
 
 export const api = {
   register(username, password, displayName) {
     if (isMock()) return fakeDelay(() => mockBackend.register({ username, password, displayName }));
-    return http('POST', '/register', { username, password, displayName });
+    return http('POST', '/register', { username, password, displayName, client: 'browser' });
   },
 
   login(username, password) {
     if (isMock()) return fakeDelay(() => mockBackend.login({ username, password }));
-    return http('POST', '/login', { username, password });
+    return http('POST', '/login', { username, password, client: 'browser' });
   },
 
-  /** Forget this login on the server too (best effort). */
+  /** Revoke the browser's session and clear its cookie. */
   logout() {
     if (isMock()) return Promise.resolve();
-    return http('POST', '/logout').catch(() => {});
+    return http('POST', '/logout');
   },
 
   /** Who am I? Used when the app opens with a saved token. */
@@ -95,6 +96,10 @@ export const api = {
   getConversations() {
     if (isMock()) return fakeDelay(() => mockBackend.listConversations(token));
     return http('GET', '/conversations');
+  },
+
+  getStats() {
+    return http('GET', '/stats');
   },
 
   createPrivateChat(otherUserId) {
@@ -118,7 +123,7 @@ export const api = {
     return http('GET', `/conversations/${encodeURIComponent(conversationId)}/messages`);
   },
 
-  /** Messages stored on the server after `since` (a serverTime). Used after reconnecting. */
+  /** Messages or receipt changes after the last fully applied sync snapshot. */
   getMissedMessages(since) {
     if (isMock()) return fakeDelay(() => mockBackend.getMissed(token, since));
     return http('GET', `/messages/missed?since=${since || 0}`);

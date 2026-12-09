@@ -11,8 +11,7 @@
  * reliable + ordered, encrypted by WebRTC itself). The server never sees it.
  *
  * Only for PRIVATE chats, and only when BOTH phones turned P2P on.
- * If the direct link is not up (yet), messages fall back to the server,
- * so nothing is ever lost.
+ * If the direct link is unavailable, the sender's outbox retries through the server.
  *
  * Frames on the data channel (JSON):
  *   { type:'message', payload:{...message} }   → the peer answers { type:'ack', messageId }
@@ -76,11 +75,14 @@ const newSid = () => Math.random().toString(36).slice(2, 10);
 
 function createPeer(userId, sid, initiator) {
   const pc = new RTCPeerConnection(RTC_CONFIG);
-  const peer = { pc, channel: null, sid, initiator, queued: [], timer: null };
+  const peer = { pc, channel: null, sid, initiator, queued: [], localCandidates: [], announced: false, timer: null };
   peers.set(userId, peer);
 
   pc.onicecandidate = (e) => {
-    if (e.candidate) signal(userId, { kind: 'candidate', sid, candidate: e.candidate.toJSON() });
+    if (!e.candidate || peers.get(userId) !== peer) return;
+    const candidate = e.candidate.toJSON();
+    if (peer.announced) signal(userId, { kind: 'candidate', sid, candidate }).catch(() => {});
+    else peer.localCandidates.push(candidate);
   };
   pc.onconnectionstatechange = () => {
     if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) closePeer(userId, peer, false);
@@ -97,28 +99,32 @@ function createPeer(userId, sid, initiator) {
 function setupChannel(userId, peer, channel) {
   peer.channel = channel;
   channel.onopen = () => {
+    if (peers.get(userId) !== peer) return;
     clearTimeout(peer.timer);
     hooks.onStateChange(userId, 'open');
   };
   channel.onclose = () => closePeer(userId, peer, false);
   channel.onmessage = (e) => {
+    if (peers.get(userId) !== peer || typeof e.data !== 'string') return;
     let frame;
     try {
       frame = JSON.parse(e.data);
     } catch {
       return;
     }
+    if (!frame || typeof frame !== 'object') return;
     if (frame.type === 'ack') {
       const waiting = waitingAcks.get(frame.messageId);
-      if (waiting) {
+      if (waiting?.peer === peer) {
         clearTimeout(waiting.timer);
         waitingAcks.delete(frame.messageId);
         waiting.resolve(frame);
       }
       return;
     }
-    if (frame.type === 'message') channel.send(JSON.stringify({ type: 'ack', messageId: frame.payload?.messageId }));
-    hooks.onFrame(userId, frame);
+    if (hooks.onFrame(userId, frame) && frame.type === 'message') {
+      sendFrame(userId, { type: 'ack', messageId: frame.payload.messageId });
+    }
   };
 }
 
@@ -126,20 +132,21 @@ function setupChannel(userId, peer, channel) {
 export async function connect(userId) {
   if (!isEnabled() || !me || peers.has(userId)) return;
   const sid = newSid();
-  const peer = createPeer(userId, sid, true);
-  setupChannel(userId, peer, peer.pc.createDataChannel('chat', { ordered: true }));
+  let peer;
   try {
+    peer = createPeer(userId, sid, true);
+    setupChannel(userId, peer, peer.pc.createDataChannel('chat', { ordered: true }));
     await peer.pc.setLocalDescription(await peer.pc.createOffer());
-    await signal(userId, { kind: 'offer', sid, sdp: peer.pc.localDescription.toJSON() });
+    await announce(userId, peer, 'offer');
   } catch (err) {
     console.warn('[p2p] offer failed:', err);
-    close(userId, false);
+    if (peer) closePeer(userId, peer, false);
   }
 }
 
 /** A signaling frame from the server: { from, data }. */
 export async function handleSignal({ from, data }) {
-  if (!data || !from || from === me) return;
+  if (!data || !from || from === me || typeof data.sid !== 'string' || data.sid.length > 100) return;
   try {
     if (data.kind === 'offer') return await onOffer(from, data);
     const peer = peers.get(from);
@@ -148,8 +155,9 @@ export async function handleSignal({ from, data }) {
       await peer.pc.setRemoteDescription(data.sdp);
       await flushCandidates(peer);
     } else if (data.kind === 'candidate') {
+      if (!data.candidate || typeof data.candidate !== 'object') return;
       if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(data.candidate);
-      else peer.queued.push(data.candidate);
+      else if (peer.queued.length < 100) peer.queued.push(data.candidate);
     } else if (data.kind === 'bye') {
       close(from, false);
     }
@@ -168,11 +176,27 @@ async function onOffer(from, data) {
     close(from, false);
   }
   const peer = createPeer(from, data.sid, false);
-  peer.pc.ondatachannel = (e) => setupChannel(from, peer, e.channel);
-  await peer.pc.setRemoteDescription(data.sdp);
-  await flushCandidates(peer);
-  await peer.pc.setLocalDescription(await peer.pc.createAnswer());
-  await signal(from, { kind: 'answer', sid: data.sid, sdp: peer.pc.localDescription.toJSON() });
+  try {
+    peer.pc.ondatachannel = (e) => setupChannel(from, peer, e.channel);
+    await peer.pc.setRemoteDescription(data.sdp);
+    await flushCandidates(peer);
+    await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+    await announce(from, peer, 'answer');
+  } catch (err) {
+    closePeer(from, peer, true);
+    throw err;
+  }
+}
+
+async function announce(userId, peer, kind) {
+  if (peers.get(userId) !== peer) return;
+  const { sid } = peer;
+  await signal(userId, { kind, sid, sdp: peer.pc.localDescription.toJSON() });
+  if (peers.get(userId) !== peer) return;
+  peer.announced = true;
+  for (const candidate of peer.localCandidates.splice(0)) {
+    signal(userId, { kind: 'candidate', sid, candidate }).catch(() => {});
+  }
 }
 
 async function flushCandidates(peer) {
@@ -187,15 +211,19 @@ function signal(to, data) {
 
 /** Send a chat message directly. Resolves when the OTHER PHONE acks it. */
 export function sendMessage(userId, payload) {
-  const channel = peers.get(userId)?.channel;
-  if (channel?.readyState !== 'open') return Promise.reject(new Error('P2P link not open'));
+  const peer = peers.get(userId);
+  if (peer?.channel?.readyState !== 'open') return Promise.reject(new Error('P2P link not open'));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       waitingAcks.delete(payload.messageId);
       reject(new Error('No P2P ack (timeout)'));
     }, ACK_TIMEOUT_MS);
-    waitingAcks.set(payload.messageId, { resolve, reject, timer });
-    channel.send(JSON.stringify({ type: 'message', payload }));
+    waitingAcks.set(payload.messageId, { peer, resolve, reject, timer });
+    if (!sendFrame(userId, { type: 'message', payload })) {
+      clearTimeout(timer);
+      waitingAcks.delete(payload.messageId);
+      reject(new Error('Could not send on the P2P link'));
+    }
   });
 }
 
@@ -203,8 +231,12 @@ export function sendMessage(userId, payload) {
 export function sendFrame(userId, frame) {
   const channel = peers.get(userId)?.channel;
   if (channel?.readyState !== 'open') return false;
-  channel.send(JSON.stringify(frame));
-  return true;
+  try {
+    channel.send(JSON.stringify(frame));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /* ---------------- closing ---------------- */
@@ -223,6 +255,12 @@ function closePeer(userId, peer, sayBye) {
   if (peers.get(userId) !== peer) return;
   peers.delete(userId);
   clearTimeout(peer.timer);
+  for (const [id, waiting] of waitingAcks) {
+    if (waiting.peer !== peer) continue;
+    clearTimeout(waiting.timer);
+    waitingAcks.delete(id);
+    waiting.reject(new Error('P2P link closed'));
+  }
   if (sayBye) signal(userId, { kind: 'bye', sid: peer.sid }).catch(() => {});
   peer.channel?.close();
   peer.pc.close();
@@ -231,9 +269,4 @@ function closePeer(userId, peer, sayBye) {
 
 export function closeAll() {
   for (const userId of [...peers.keys()]) close(userId);
-  for (const [, w] of waitingAcks) {
-    clearTimeout(w.timer);
-    w.reject(new Error('P2P closed'));
-  }
-  waitingAcks.clear();
 }

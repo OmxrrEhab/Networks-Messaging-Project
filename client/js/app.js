@@ -11,10 +11,10 @@
  */
 
 import { CONFIG } from './config.js';
-import { api, getToken, setToken } from './api.js';
+import { api, getToken, setSession } from './api.js';
 import { state, subscribe, setMe, setUsers, setConversations, openConversation, clearAll } from './store.js';
 import { startMessaging, stopMessaging } from './messaging.js';
-import { h, replaceChildren, fadeIn } from './ui/dom.js';
+import { h, replaceChildren, fadeIn, toast } from './ui/dom.js';
 import { renderAuth } from './ui/authView.js';
 import { createStatusBar } from './ui/statusBar.js';
 import { createChatListView } from './ui/chatListView.js';
@@ -60,35 +60,44 @@ const chatView = createChatView({
 const emptyMain = h('div', { class: 'empty-main' }, h('div', { class: 'logo' }, '💬'), h('p', {}, 'Pick a chat to start messaging'));
 
 let currentPanel = 'list';
+const AUTH_CHANGE_KEY = 'chat_auth_changed';
 
 /* ---------- navigation ---------- */
 
 function showPanel(name) {
+  views[currentPanel].exit?.();
   currentPanel = name;
   replaceChildren(sidebar, views[name].el);
   views[name].update(state);
+  views[name].enter?.();
   fadeIn(views[name].el);
   document.body.dataset.screen = 'side';
 }
 
-function openChat(conversationId) {
+function openChat(conversationId, { fromHistory = false } = {}) {
+  if (!state.conversations.has(conversationId)) return;
   openConversation(conversationId); // also clears its unread count
   replaceChildren(main, chatView.el);
   fadeIn(chatView.el);
   chatView.show(conversationId);
   document.body.dataset.screen = 'chat';
-  history.pushState({ chat: conversationId }, ''); // phone "back" button closes the chat
+  if (!fromHistory) {
+    if (history.state?.chat) history.replaceState({ chat: conversationId }, '');
+    else history.pushState({ chat: conversationId }, '');
+  }
 }
 
 function closeChat() {
+  chatView.hide();
   openConversation(null);
   replaceChildren(main, emptyMain);
   fadeIn(emptyMain);
   document.body.dataset.screen = 'side';
 }
 
-window.addEventListener('popstate', () => {
-  if (state.activeConversationId) closeChat();
+window.addEventListener('popstate', (event) => {
+  if (event.state?.chat && state.conversations.has(event.state.chat)) openChat(event.state.chat, { fromHistory: true });
+  else closeChat();
 });
 
 /* ---------- redraw on every change ---------- */
@@ -108,7 +117,11 @@ function showAuth() {
   appRoot.hidden = true;
   authRoot.hidden = false;
   fadeIn(authRoot);
-  renderAuth(authRoot, { onLoggedIn: ({ user, token }) => { setToken(token); enterApp(user); } });
+  renderAuth(authRoot, { onLoggedIn: ({ user, token }) => {
+    setSession(user, token);
+    announceAuthChange();
+    enterApp(user);
+  } });
 }
 
 async function enterApp(user, { fromSavedLogin = false } = {}) {
@@ -120,6 +133,7 @@ async function enterApp(user, { fromSavedLogin = false } = {}) {
   closeChat();
   try {
     const [users, conversations] = await Promise.all([api.getUsers(), api.getConversations()]);
+    if (state.me !== user) return;
     setUsers(users);
     setConversations(conversations);
     // page start (incl. downloading HTML/JS over Wi-Fi) → chat list ready; compare with mobile/.
@@ -128,27 +142,50 @@ async function enterApp(user, { fromSavedLogin = false } = {}) {
   } catch (err) {
     console.warn('Could not load users/chats yet:', err); // they reload when we connect
   }
-  startMessaging(); // connects and downloads messages
+  if (state.me === user) startMessaging(endSession);
 }
 
-function logout() {
-  api.logout(); // the server deletes this session token
+function endSession() {
   stopMessaging();
-  setToken(null);
+  views[currentPanel].exit?.();
+  closeChat();
+  history.replaceState(null, '');
+  document.querySelectorAll('.modal-backdrop').forEach((el) => el.remove());
+  setSession(null);
   clearAll();
   showAuth();
 }
+
+async function logout() {
+  try {
+    await api.logout();
+  } catch (err) {
+    if (err.status !== 401) return toast('Could not log out. Reconnect to the server and try again.');
+  }
+  endSession();
+  announceAuthChange();
+}
+
+function announceAuthChange() {
+  if (CONFIG.MODE === 'live') localStorage.setItem(AUTH_CHANGE_KEY, String(performance.timeOrigin + performance.now()));
+}
+
+window.addEventListener('storage', (event) => {
+  if (CONFIG.MODE === 'live' && event.key === AUTH_CHANGE_KEY) location.reload();
+});
 
 /* ---------- start ---------- */
 
 async function boot() {
   applyTheme();
   document.body.dataset.mode = CONFIG.MODE;
-  if (!getToken()) return showAuth();
+  if (CONFIG.MODE === 'mock' && !getToken()) return showAuth();
   try {
-    enterApp(await api.me(), { fromSavedLogin: true }); // saved login on this phone
+    const user = await api.me();
+    setSession(user, getToken());
+    enterApp(user, { fromSavedLogin: true });
   } catch {
-    setToken(null);
+    setSession(null);
     showAuth();
   }
 }

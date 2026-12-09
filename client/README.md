@@ -1,151 +1,44 @@
-# Frontend (Person A) — LAN Chat phone interface
+﻿# Browser client
 
-Mobile-friendly web app that runs in the phone's browser. Plain HTML + CSS + JavaScript modules
-(no framework, no build step), so every line can be explained in the oral defense.
+LAN Chat runs in a phone browser with HTML, CSS and JavaScript modules. It supports private and group conversations, WebSocket or HTTP POST + SSE, end-to-end encryption, voice messages, peer-to-peer links, presence, read receipts and pinned chats.
 
-Covers: login/register · conversation list · private chats · **group chats (Feature 2)** ·
-**end-to-end encryption (Feature 3)** · message display · connection status · responsive layout ·
-offline outbox (no message loss) · de-duplication (no duplicates) · RTT metrics for the report.
+## Run on a laptop and phones
 
----
+From the repository root, with Node.js 24 or newer:
 
-## How to run it
-
-### A. Mock mode (no server needed — use this while B and C are still building)
-```bash
-cd client
-python3 -m http.server 8000          # or: npx serve .
-```
-Open `http://localhost:8000/?mock=1`. Log in as `ali` / `1234`.
-Open a **second tab**, log out, log in as `sara` / `1234` → the two tabs can chat with each other.
-
-> ES modules don't load from `file://`, so always open it through a little web server.
-
-### B. Live mode (real server, real WebSocket / SSE)
-```bash
-cd server && npm install && npm start     # needs Node.js 22.13 or newer
-```
-Open the address it prints (`http://<laptop-ip>:3000`) on every phone on the same Wi-Fi.
-Pages served by the server use live mode automatically. See `../server/README.md`.
-
-`dev/contract-stub-server.js` is an older **in-memory test stub** (nothing is saved).
-Prefer the real server; the stub is kept as a minimal example of the contract:
-```bash
-cd client/dev && npm install && node contract-stub-server.js   # then open /?live=1
+```powershell
+npm.cmd ci
+npm.cmd start
 ```
 
----
+Open the printed laptop LAN address on phones connected to the same Wi-Fi. Register one account per team member. Use a separate browser profile or private window to demonstrate two accounts on one laptop. Tabs in the same profile and origin share a session cookie. To record voice on a phone, use the server’s HTTPS address with a certificate trusted by the device.
 
-## Folder structure
+Settings contains the protocol selector, live server counters and local performance samples. Choose HTTP POST + SSE on one device and WebSocket on another to see cross-protocol delivery. Connect using the same scheme and host for a given browser profile to retain the app’s local storage.
 
-```
-client/
-├── index.html               page skeleton, loads the library + app.js
-├── css/styles.css           all styles (phone first, side-by-side ≥ 800px, dark mode)
-├── vendor/nacl-fast.min.js  TweetNaCl encryption library
-├── js/
-│   ├── app.js               starts the app, decides which screen is shown
-│   ├── config.js            settings: mock/live, default protocol, timeouts
-│   ├── store.js             everything the app knows (users, chats, messages)
-│   ├── api.js               normal HTTP requests (login, chats, history, missed)
-│   ├── messaging.js         send / receive / outbox / reconnect logic
-│   ├── e2e.js               Feature 3: encrypt & decrypt
-│   ├── metrics.js           RTT + encryption timing for the report
-│   ├── mockBackend.js       fake server inside the browser (sample data)
-│   ├── transport/
-│   │   ├── transport.js     picks a protocol (all have the same shape)
-│   │   ├── baseTransport.js ack waiting / timeouts shared by all
-│   │   ├── wsTransport.js   Protocol 1: WebSocket
-│   │   ├── sseTransport.js  Protocol 2: HTTP POST + Server-Sent Events
-│   │   └── mockTransport.js fake pipe for mock mode
-│   └── ui/
-│       ├── dom.js           helpers: h(), avatar, time, modal, toast
-│       ├── authView.js      login / register
-│       ├── statusBar.js     green / yellow / red connection bar
-│       ├── chatListView.js  conversation list
-│       ├── chatView.js      open chat + encryption & group-info pop-ups
-│       ├── newChatView.js   new private chat / new group
-│       └── settingsView.js  protocol switch, stats, logout
-└── dev/contract-stub-server.js   test-only fake server
+## Client behavior
+
+- `app.js` handles authentication and navigation. `api.js` handles account and conversation requests. Both transports attach to the same server account using a same-origin cookie.
+- `messaging.js` joins transport frames, catch-up snapshots, the outbox and receipts. `store.js` keeps messages by conversation and ID. `localMessages.js` keeps a local record per outgoing message and direct message, scoped to the account.
+- An outgoing message gets a UUID and is saved in browser storage before its first transmission. Failed connections retry with the same ID and payload. A server ACK removes an outbox item once its database write succeeds. Explicit rejection produces a failed-message indicator. When storage is full, the app reports the problem and retains the typed draft.
+- The app opens the live stream and requests chat, user and missed-message updates after connecting. Only the completed history response advances its catch-up cursor. The cursor includes changes to old receipts. Live pushes, pending sends and history merge by ID. Reloading begins with cursor zero and reconstructs account history from SQLite.
+- Delivery and read receipts are distinct from send ACKs. The server confirms receipt updates. The sender sees two gray ticks when all other members acknowledged delivery and two blue ticks when all other members acknowledged reading.
+- Choose **Encryption settings** in a chat and generate a random shared secret. Transfer it outside the app and enter the same value on each device. `e2e.js` derives the 32-byte key from SHA-512 over the conversation ID and secret and uses TweetNaCl XSalsa20-Poly1305 with a fresh 24-byte nonce. Text and voice use the same encryption envelope. The server sees ciphertext, the nonce and routing metadata. Save the prior secret separately if you need to decrypt older messages after rotation. Each browser profile keeps its own active secret in local storage.
+- To demonstrate direct messaging, enable **Peer-to-peer** in Settings on both browser clients, open their private chat and wait for the P2P indicator. The server relays WebRTC offers, answers and ICE candidates. An open WebRTC data channel carries messages and receipts directly. The receiving browser records accepted messages locally before acknowledging. If direct delivery fails, the outbox can use the same message ID through the server. A directly acknowledged message stays on the two participating browser profiles and is unavailable to a fresh profile.
+- `voice.js` uses MediaRecorder for audio and enables playback on demand. The browser may choose a different audio format by platform. Check recording and playback on the demo devices.
+- `metrics.js` records first-attempt dispatch-to-ACK RTT, crypto time and saved-session page-start time. The acknowledged endpoint differs between relayed and peer-to-peer modes. Settings exports raw samples as CSV and shows means and nearest-rank p95. The browser regression uses a separate equal-endpoint comparison that measures when the recipient’s bubble appears.
+
+The API and frame definitions are in [API-CONTRACT.md](API-CONTRACT.md).
+
+## Verify the browser
+
+Install the optional test dependencies in addition to the root server dependencies. Use an installed Chromium-family browser or install Chromium through Playwright:
+
+```powershell
+npm.cmd ci --prefix client/dev
+npm.cmd exec --prefix client/dev -- playwright-core install chromium
+npm.cmd test --prefix client/dev
 ```
 
----
+For an existing Chrome or Chromium install, set `BROWSER_EXECUTABLE` to its absolute executable path and skip the Playwright browser download. The test starts and stops the production server on a temporary loopback port and database. It uses isolated phone-width browser profiles and Chromium’s synthetic microphone. Set `BROWSER_COMPARE_SAMPLES` to an integer from 1 to 100 to change the number of measured rounds per variant.
 
-## How it works (simple version)
-
-**The picture:** screens (`ui/`) → brain (`messaging.js`) → pipe (`transport/`) → server.
-Screens never talk to the network. They only read `store.js` and call functions.
-
-**Sending a message**
-1. You press Send → `messaging.sendText()`.
-2. It makes a `messageId` (a UUID) **on the phone**.
-3. If the chat has a secret, `e2e.encrypt()` locks the text.
-4. The message goes into the **outbox** (saved in `localStorage`) and shows with 🕓.
-5. The outbox is sent in order. When the server's **ack** comes back → ✓ and it leaves the outbox.
-6. No ack (Wi-Fi died, timeout)? It stays in the outbox and is re-sent on reconnect /
-   every 3 s. Same `messageId`, so the server won't store it twice.
-
-**Receiving**: the server pushes `{type:'message'}` → it goes into the store → the screen redraws.
-
-**No duplicates**: the store keeps messages in a `Map` keyed by `messageId`.
-The same message arriving twice just replaces itself.
-
-**Reconnect**: every time the status becomes *online* → ask the server for chats +
-`missed?since=<newest serverTime I have>` → flush the outbox. (See `API-CONTRACT.md` §4.)
-
-**Connection status bar**: 🟢 Online · protocol | 🟡 Connecting… | 🔴 Offline — N waiting.
-WebSocket retries after 0.5 s, 1 s, 2 s, 4 s, 8 s… (back-off). SSE's `EventSource` retries by itself.
-
-**Group chats (Feature 2)**: a group is just a conversation with `type: 'group'` and more than
-2 `members`. The UI shows the sender's name above each bubble, member list (ℹ️),
-and a "New group" screen. The server sends one message to every member.
-
-**Encryption (Feature 3)**: tap 🔓 in a chat, type a shared secret (everyone in the chat types the
-same one). `key = SHA-512("e2e|chatId|secret")[0..32]`, then
-`nacl.secretbox` (XSalsa20-Poly1305) with a new random 24-byte nonce per message.
-The server only stores base64 gibberish. Wrong/missing secret → "🔒 Encrypted message".
-We use TweetNaCl because the browser's `crypto.subtle` only works on `https://` or `localhost`,
-and our phones use `http://192.168.x.x`.
-
-**Peer-to-peer (additional feature)**, in `js/p2p.js`: Settings → ⚡ Peer-to-peer, on BOTH phones.
-Open a private chat and the two phones open a **WebRTC data channel** to each other. The server only
-relays the introduction (offer / answer / ICE candidates as `signal` frames). After that, messages go
-phone → phone (SCTP over DTLS over UDP, reliable and ordered) and the server never sees them.
-The header shows **⚡ P2P** and direct messages get a ⚡ next to their time. The other phone's ack
-turns the ticks grey ✓✓ immediately, and read receipts go back over the same link. If the link is down,
-the message falls back to the server with the same `messageId`, so it is never lost or duplicated.
-Direct messages are kept only on the two phones (localStorage), not in the server database.
-RTT is recorded as protocol `p2p`, so Settings → Performance compares P2P with WebSocket and SSE.
-LAN only (no STUN/TURN). It works between two tabs in mock mode too.
-
-**Voice messages**, in `js/voice.js`: with the message box empty, tap 🎤 → a recording bar (🗑 cancel ·
-● timer · ➤ send), up to 2 minutes. The audio (Opus/WebM, or AAC/MP4 on iPhone, 24 kbit/s) travels as
-base64 in a normal message (`kind: 'voice'`, `mime`, `durationMs`), so the outbox, ticks, P2P (short notes)
-and end-to-end encryption all work unchanged. Each note gets one player that is re-used on every
-redraw, so playback doesn't stop when new messages arrive. **Phones only allow the microphone on https
-pages**, so the server also serves `https://<laptop-ip>:3443` with a self-signed certificate. On plain
-http the 🎤 button explains this and links there.
-
-**Pinned chats**: tap 📌 in a chat's header, or long-press (phone) / right-click (laptop) a chat in the
-list. Up to 3 pinned chats stay at the top, most recently pinned first. Pins are per user, saved on the
-server (`PUT /api/conversations/:id/pin`) and pushed to your other devices as a `pin` frame.
-
-**Metrics** (Settings): RTT from Send → ack, grouped by protocol / private-vs-group /
-encrypted-vs-plain, plus encrypt/decrypt time. "Download CSV" for graphs in the report.
-
-**Security note**: user text is always inserted with `textContent`, never `innerHTML`,
-so a message like `<script>` is shown as text and can't run (no XSS).
-
----
-
-## Testing checklist (what I tested)
-- [x] Two users chat in real time (mock: two tabs; live: WebSocket ↔ SSE together)
-- [x] Group message reaches all members, sender name shown
-- [x] New group appears on the other user's list immediately
-- [x] Offline → messages queue (🕓) → sent on reconnect (✓), nothing lost
-- [x] Messages sent while you were offline appear after reconnect without refresh
-- [x] Same message never appears twice (DB and screen)
-- [x] Server restart → phone shows Offline/Connecting → reconnects alone
-- [x] Encrypted text stored on server is unreadable; unlocks with the right secret
-- [x] `<b>html</b>` in a message shows as plain text
-- [x] Phone layout (390px) and laptop layout (1200px)
+The browser mock is available through `/?mock=1` or by serving the client folder independently with a static development server. It uses named sample accounts such as `ali` and `sara`, each with password `1234`. Playwright starts the main server and exercises its actual SQLite and network paths.

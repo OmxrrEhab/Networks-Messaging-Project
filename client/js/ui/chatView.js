@@ -16,7 +16,7 @@ import { state, conversationTitle, userName, messagesOf, addMessage, notify, del
 import { api } from '../api.js';
 import { e2e } from '../e2e.js';
 import { sendText, sendVoice, setChatPinned } from '../messaging.js';
-import { canRecord, secureUrl, startRecording, formatDuration, voicePlayer, MAX_VOICE_MS } from '../voice.js';
+import { canRecord, secureUrl, startRecording, formatDuration, voicePlayer, forgetAllPlayers, MAX_VOICE_MS } from '../voice.js';
 
 export function createChatView({ onBack }) {
   let conversationId = null;
@@ -60,6 +60,8 @@ export function createChatView({ onBack }) {
   const lockHint = h('div', { class: 'lock-hint' });
   const composer = h('footer', { class: 'composer' }, input, sendBtn, micBtn, recordBar);
   let recording = null; // { controller, conversationId, timer } while the mic is on
+  let opening = 0;
+  let requestingMicrophone = false;
 
   const el = h('section', { class: 'panel chat' }, header, list, lockHint, composer);
 
@@ -70,7 +72,7 @@ export function createChatView({ onBack }) {
 
   function send() {
     if (!conversationId || !input.value.trim()) return;
-    sendText(conversationId, input.value);
+    if (!sendText(conversationId, input.value)) return;
     input.value = '';
     autoGrow();
     showSendOrMic();
@@ -86,10 +88,12 @@ export function createChatView({ onBack }) {
   /* ---------- voice messages ---------- */
 
   async function startVoice() {
-    if (!conversationId || recording) return;
+    if (!conversationId || recording || requestingMicrophone) return;
     if (!canRecord()) return explainNoMicrophone();
     const forChat = conversationId;
+    const version = opening;
     let controller;
+    requestingMicrophone = true;
     try {
       controller = await startRecording(); // the browser asks for permission the first time
     } catch (err) {
@@ -97,8 +101,10 @@ export function createChatView({ onBack }) {
         ? 'Microphone blocked: allow it for this site in the browser settings'
         : `Can't use the microphone: ${err.message}`);
       return;
+    } finally {
+      requestingMicrophone = false;
     }
-    if (conversationId !== forChat) return controller.cancel(); // chat changed while asking
+    if (opening !== version) return controller.cancel(); // chat changed while asking
     recording = { controller, conversationId: forChat, timer: null };
     composer.classList.add('recording');
     input.hidden = sendBtn.hidden = micBtn.hidden = true;
@@ -123,7 +129,9 @@ export function createChatView({ onBack }) {
     showSendOrMic();
     if (!sendIt) return controller.cancel();
     try {
+      const user = state.me;
       const voice = await controller.stop();
+      if (state.me !== user) return;
       if (voice.durationMs < 500) return toast('Too short: hold on a little longer'); // accidental tap
       sendVoice(forChat, voice);
     } catch (err) {
@@ -137,10 +145,8 @@ export function createChatView({ onBack }) {
     openModal({
       title: '🎤 Voice messages need the secure address',
       body: h('div', { class: 'modal-body' },
-        h('p', {}, 'Phones only allow the microphone on https:// pages. Open this chat on the secure address:'),
-        h('p', {}, h('a', { href: url }, url)),
-        h('p', { class: 'muted' }, 'The first time, the browser warns that the certificate is not trusted (it was made by our own server). ',
-          'Tap "Advanced" → "Proceed". The connection is still encrypted.')),
+        h('p', {}, 'Use the secure address with a certificate trusted by your phone to enable the microphone.'),
+        h('p', {}, h('a', { href: url }, url))),
       actions: [
         { label: 'Cancel', onClick: (close) => close() },
         { label: 'Open secure page', primary: true, onClick: () => { location.href = url; } },
@@ -150,8 +156,9 @@ export function createChatView({ onBack }) {
 
   /** Open a chat: draw it and load its history from the server. */
   async function show(id) {
-    stopVoice(false); // never keep recording into a chat you left
+    hide();
     conversationId = id;
+    const user = state.me;
     lastRenderedCount = 0;
     firstSeen = new Map();
     openedAt = Date.now(); // the history appears with the chat's own fade, not bubble by bubble
@@ -162,10 +169,20 @@ export function createChatView({ onBack }) {
     if (window.matchMedia('(min-width: 800px)').matches) input.focus();
     try {
       const history = await api.getMessages(id);
-      history.forEach((m) => addMessage({ ...m, status: 'sent' }));
+      if (state.me !== user) return;
+      history.forEach((m) => addMessage({ ...m, status: 'sent', via: undefined }));
     } catch (err) {
-      toast(`Could not load history: ${err.message}`);
+      if (state.me === user && conversationId === id && state.connection.status === 'online') {
+        toast(`Could not load history: ${err.message}`);
+      }
     }
+  }
+
+  function hide() {
+    opening++;
+    stopVoice(false);
+    forgetAllPlayers();
+    conversationId = null;
   }
 
   /* ---------- header ---------- */
@@ -312,7 +329,7 @@ export function createChatView({ onBack }) {
     renderMessages(conv);
   }
 
-  return { el, show, update, get conversationId() { return conversationId; } };
+  return { el, show, hide, update };
 }
 
 /* ---------- pop-ups ---------- */
@@ -356,9 +373,15 @@ function openEncryptionModal(conv) {
       { class: 'modal-body' },
       h('p', {}, 'Everyone in this chat must type the SAME secret on their own phone. ',
         'Messages are locked on your phone and unlocked on theirs — the server only sees scrambled text.'),
-      h('p', { class: 'muted' }, 'Tell the secret to your friends in person, not in this chat.'),
+      h('p', { class: 'muted' }, 'Generate a random secret and share it in person. Keep previous secrets to reopen older messages after rotation.'),
       secret,
-      show
+      show,
+      h('button', { class: 'btn', type: 'button', onclick: () => {
+        secret.value = e2e.generateSecret();
+        secret.type = 'text';
+        show.querySelector('input').checked = true;
+        secret.select();
+      } }, 'Generate secret')
     ),
     actions,
   });

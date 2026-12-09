@@ -1,47 +1,54 @@
-# Mobile — native app (React Native + Expo)
+﻿# Native LAN Chat
 
-The **native** half of additional feature 4 (web app vs native mobile app).
-It talks to the **same server** (`../server`) with the **same WebSocket protocol** as the web app
-(`../client`), so the two can be compared fairly. See [`../docs/web-vs-native.md`](../docs/web-vs-native.md).
+The Android and iOS client uses React Native and Expo SDK 58. It shares the production server, accounts, histories, and WebSocket message frames with the mobile web client. The native and browser clients can exchange direct and group messages, including encrypted text. The browser also provides HTTP POST/SSE and WebRTC modes.
 
-React Native draws **real native components** (Android `View`/`TextView`, iOS `UIView`), not a web page.
-It's written in JavaScript, so most of the logic mirrors the web app file by file.
+## Run on a phone
 
-## Run it on a phone (no Android Studio needed)
+1. Use Node.js 24 or newer. From the repository root, install the server dependencies and start the production app as described in the [root README](../README.md). Keep the LAN server running.
+2. On the laptop, start the native development server.
 
-1. Start the chat server on the laptop: `cd server && npm start`. Note the `http://192.168.x.x:3000` it prints.
-2. On the laptop:
-   ```bash
+   ```powershell
    cd mobile
-   npm install
-   npx expo start          # shows a QR code
+   npm ci
+   npm start
    ```
-3. On the phone, install **Expo Go** (Play Store / App Store). Make sure the phone is on the **same Wi-Fi**,
-   then scan the QR code (Android: inside Expo Go; iPhone: with the Camera app).
-4. In the app, type the server address (e.g. `192.168.1.5:3000`) and log in or register.
-   It's the same accounts and chats as the web app.
 
-Expo Go must support **SDK 58** (the current Play/App Store version does). If the phone can't reach the laptop,
-allow Node through the Windows firewall, or try `npx expo start --tunnel`.
+3. Connect the phone and laptop to the same Wi-Fi. Use an [Expo Go build compatible with SDK 58](https://expo.dev/go) and open the QR code printed by Expo. Scan it in Expo Go on Android or from Camera on iOS.
+4. Enter the laptop address printed by the **chat server**, such as `192.168.1.5:3000`, and register or sign in. Enter the server address and port from the chat-server output. Expo's Metro address is only for loading the client bundle.
+5. If the local development connection fails, permit Node on the laptop's private network and confirm the Wi-Fi allows devices to communicate. An Expo tunnel changes only how the app bundle reaches the phone. The phone still needs to reach the chat server over the LAN.
 
-## What it does
+A trusted `https://` address uses WSS for the socket. The phone must trust the certificate and its address must match the certificate. Native microphone access uses the OS permission dialog. [Expo Audio](https://docs.expo.dev/versions/v58.0.0/sdk/audio/)
 
-| Feature | Where |
-|---|---|
-| Login / register, session saved on the phone | `App.js`, `src/screens/LoginScreen.js` |
-| Chat list with unread badges and ticks, "new chat" picker, long-press to pin (📌, max 3) | `src/screens/ChatsScreen.js` |
-| Chat: bubbles, ✓ / ✓✓ / blue ✓✓, "online" / "last seen", group sender names | `src/screens/ChatScreen.js` |
-| Plays voice messages recorded in the web app | `src/voice.js` (expo-audio + expo-file-system) |
-| WebSocket, reconnect back-off, offline outbox (saved), missed-message sync, receipts | `src/connection.js` |
-| Light "Ocean calm" / dark "Midnight", following the phone's setting | `src/theme.js` |
-| RTT + startup measurements, CSV share | `src/metrics.js`, `src/screens/StatsScreen.js` |
+For a locally installed development build, install the Android toolchain and run `npx.cmd expo run:android --device` from `mobile/` on Windows. With Xcode on macOS, run `npx expo run:ios --device`. Use the trusted HTTPS server address for the device rehearsal. The bundle exports below only check compilation of the JavaScript bundle.
 
-Not in the native app (web-app features): recording voice messages, end-to-end encryption (encrypted messages show as 🔒),
-group creation, the SSE protocol and P2P. iPhones may not play voice messages recorded on Android/Chrome (WebM/Opus). Messages and chats made in either app show up in both.
+## Demo paths
 
-## Checks
+| Task | Action |
+| --- | --- |
+| Private chat | Open the new-chat picker, choose a person, and send a message. |
+| Group | Open the picker, tap **New group**, name it, and select two or more people. |
+| Symmetric encryption | Open a chat's lock button. Enter the same strong shared secret on each participating device, including browser clients. Send a text and check that both clients can unlock it. |
+| Voice | Tap the microphone, allow access, then tap Stop to send the note. Native records AAC in M4A. Playback depends on the receiving phone's codec support. |
+| Reliability | Leave the native app open, turn Wi-Fi off, and send a message. While native is offline, send it another message from the browser. Restore Wi-Fi and check both arrive once without refreshing. |
+| Device restart | Queue a message offline, close the app, turn Wi-Fi on, and reopen it with the saved session. Check that the outgoing message reaches the other device once. |
+| Performance | Open the chart button for native RTT, saved-session startup, live server statistics, and CSV sharing. |
 
-```bash
-npx expo-doctor                                     # dependency / config check
-npx expo export --platform android --output-dir /tmp/out   # compiles the JS bundle
+The client keeps a per-server/account outbox. It writes the wire payload before the first send, reuses its ID until server acknowledgement, and retrieves stored chat history after opening or reconnecting. On first launch after process exit, the app checks the saved session against the server before showing chats. The session token and shared secrets use the phone's [SecureStore](https://docs.expo.dev/versions/v58.0.0/sdk/securestore/), while the outbox uses AsyncStorage.
+
+## Verification and comparison
+
+From the repository root, install the production server and native dependencies before running the checks.
+
+```powershell
+npm ci
+cd mobile
+npm ci
+npm test
+npx expo-doctor
+npx expo export --platform android --output-dir dist/android
+npx expo export --platform ios --output-dir dist/ios
 ```
+
+The tests use real HTTP and WebSocket connections, the production server, and a temporary SQLite database. Node substitutes for the phone's AppState, device storage, and random-number interfaces. Android and iOS export checks build the JavaScript bundles. The demo paths above exercise device UI, Wi-Fi, microphone permissions, codecs, and background transitions on physical phones.
+
+Use the [web and native comparison procedure](../docs/web-vs-native.md) to collect on-device data. Compare the first WebSocket dispatch to the first server acknowledgement for the same private-chat workload. Compare startup separately because browser navigation and installed native JavaScript have different starting points. Share the native samples as CSV text from the Performance screen.

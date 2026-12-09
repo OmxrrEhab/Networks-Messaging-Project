@@ -32,8 +32,8 @@ export const PROTOCOLS = {
   sse: 'HTTP POST + SSE',
 };
 
-export function createTransport(protocol, token) {
+export function createTransport(protocol, token, userId) {
   if (CONFIG.MODE === 'mock') return new MockTransport(token, protocol);
-  if (protocol === 'sse') return new SseTransport(token);
-  return new WebSocketTransport(token);
+  if (protocol === 'sse') return new SseTransport(userId);
+  return new WebSocketTransport(userId);
 }

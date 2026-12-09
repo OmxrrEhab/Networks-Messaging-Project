@@ -1,124 +1,62 @@
-# API contract (proposal for the design meeting)
+﻿# Integrated browser and native API contract
 
-This is what the frontend (Person A) expects from the server (Person B) and the database (Person C).
-**Nothing here is final.** Change it together in the meeting, then update `js/api.js` and `js/transport/` to match.
+The production Node.js server serves the browser bundle and the HTTP, WebSocket and SSE endpoints. The clients share the message and conversation shapes below. The standalone versioned mailbox demo has its own contract.
 
----
+## Sessions and REST endpoints
 
-## 1. The message object
+Browser clients POST `client: "browser"` at registration or sign-in. The server returns `{ user }` and sets a same-origin HttpOnly, SameSite=Strict cookie, with Secure on HTTPS. The browser sends the cookie automatically on Fetch, WebSocket and EventSource requests. Browser account requests also identify the expected account using `X-Chat-User`, or `?user=<id>` on stream connections. This value is a consistency check against the authenticated identity.
 
-Every message looks like this, everywhere: on the wire, in the database, and on the phone.
+Native clients receive `{ user, token }` and send `Authorization: Bearer <token>` on authenticated requests and WebSocket upgrades. Use HTTPS and WSS to encrypt transport credentials. Logout revokes the session and closes its streams.
 
-| Field | Type | Who sets it | Meaning |
-|---|---|---|---|
-| `messageId` | string (UUID) | **sender phone** | Unique id. A resend keeps the SAME id → the server can ignore duplicates |
-| `conversationId` | string | sender phone | Which chat (private or group) |
-| `senderId` | string | server (overwrites) | Who sent it. The server takes it from the token so nobody can fake it |
-| `senderName` | string | server (overwrites) | Display name, so phones don't need to look it up |
-| `text` | string | sender phone | Plain text, OR base64 ciphertext if `encrypted` is true |
-| `encrypted` | boolean | sender phone | `true` → `text` is locked (Feature 3) |
-| `nonce` | string \| null | sender phone | base64, 24 bytes. Needed to unlock. `null` if not encrypted |
-| `sentAt` | number (ms) | sender phone | Phone clock when Send was pressed (only for showing the time) |
-| `serverTime` | number (ms) | **server** | When the server stored it. **Strictly increasing.** Used for order and for "what did I miss?" |
-| `deliveredTo` | [userId] | **server** (from receipts) | Members (not the sender) whose phone received it → grey ✓✓ |
-| `readBy` | [userId] | **server** (from receipts) | Members (not the sender) who opened the chat and saw it → blue ✓✓ |
-| `receiptTime` | number (ms) | **server** | Last time `deliveredTo`/`readBy` changed. Same clock as `serverTime` |
-| `kind` | `"text"` \| `"voice"` | sender phone | Missing = `"text"`. For `"voice"`, `text` holds the audio as **base64** (encrypted like text when `encrypted`) |
-| `mime` | string | sender phone | Voice only: `audio/webm;codecs=opus` (Android/Chrome) or `audio/mp4` (iPhone) |
-| `durationMs` | number | sender phone | Voice only: length, at most 120 000 |
+| Method and path | JSON request | Success |
+| --- | --- | --- |
+| `POST /api/register` | `{ username, password, displayName, client? }` | 201, session and user |
+| `POST /api/login` | `{ username, password, client? }` | 200, session and user |
+| `GET /api/me` | | Current user |
+| `POST /api/logout` | | `{ ok: true }` |
+| `GET /api/users` | | Users including presence |
+| `GET /api/conversations` | | The signed-in user’s conversations |
+| `POST /api/conversations/private` | `{ userId }` | Existing or new private conversation |
+| `POST /api/groups` | `{ name, memberIds }` | 201, group with creator included |
+| `GET /api/conversations/:id/messages` | | Authorized conversation history |
+| `PUT /api/conversations/:id/pin` | `{ pinned }` | `{ conversationId, pinnedAt }` |
+| `GET /api/messages/missed?since=<cursor>` | | New messages and older messages with updated receipts |
+| `GET /api/stats` | | Transport counters, rolling rates and storage totals |
+| `POST /api/send` | Message frame | ACK frame |
+| `POST /api/receipt` | Receipt frame | `{ ok: true, conversationId, status, messageIds }` |
+| `POST /api/signal` | Signal frame | `{ ok: true }` |
 
-> The server never needs to read `text`. With encryption ON it can't — that is the point.
+Errors use HTTP status and `{ error: "message" }`. JSON request bodies use `Content-Type: application/json`. A user has `id`, `username` and `displayName`, with `online` and `lastSeen` in directory results. A conversation has `id`, `type` (`private` or `group`), `name`, `members` and `createdAt`. A list returned to the signed-in member also has their `pinnedAt` value.
 
----
+## Message and frame format
 
-## 2. Live frames (same JSON for BOTH protocols)
+Clients transmit one JSON envelope per WebSocket text frame or HTTP POST send body:
 
-| Direction | Frame |
-|---|---|
-| phone → server | `{ "type": "message", "payload": { ...message without serverTime } }` |
-| server → sender | `{ "type": "ack", "messageId": "...", "serverTime": 1764500000000 }` |
-| server → sender | `{ "type": "nack", "messageId": "...", "error": "Not a member" }` (refused, don't retry) |
-| server → members | `{ "type": "message", "payload": { ...full stored message } }` |
-| server → members | `{ "type": "conversation", "payload": { ...conversation } }` (new chat/group you are in) |
-| server → phone | `{ "type": "error", "message": "..." }` (optional, shown as a toast) |
-| server → phones | `{ "type": "user", "payload": user }` (someone new registered) |
-| server → phones | `{ "type": "pin", "conversationId": "...", "pinnedAt": 1764500000000 \| null }` (only to that user's own devices) |
-| phone → server | `{ "type": "signal", "to": "<userId>", "data": {...} }` (P2P introduction, see below) |
-| server → phone | `{ "type": "signal", "from": "<userId>", "data": {...} }` (only to `to`, only if they share a chat) |
-| server → phones | `{ "type": "presence", "userId": "...", "online": true \| false, "lastSeen": 1764500000000 \| null }` |
-| phone → server | `{ "type": "receipt", "status": "delivered" \| "read", "conversationId": "...", "messageIds": ["..."] }` (no ack) |
-| server → members | `{ "type": "receipt", "status": "...", "conversationId": "...", "messageIds": ["..."], "userId": "<who got/saw them>" }` |
+```json
+{
+  "type": "message",
+  "payload": {
+    "messageId": "ebd833d6-481a-4fe3-9555-f83d2a4f969d",
+    "conversationId": "example-conversation",
+    "text": "Hello",
+    "encrypted": false,
+    "nonce": null,
+    "sentAt": 1796817600000
+  }
+}
+```
 
-Rules for the server:
-- Limits: text ≤ 20 000 characters; voice `text` ≤ 1.5 MB of base64; a frame/body ≤ 2 MB (`413` if bigger).
-- Also serve the same app on **https** (port 3443, self-signed certificate): phones only allow the microphone on secure pages.
-- Store first, **then** ack, then push to the other members' connections.
-- If `messageId` already exists: **don't store again**, just ack again with the old `serverTime`.
-- Push to **all** connections of each member except the sender's own connection (a user may have 2 devices).
-- Presence ("last seen"): a user is **online** while they have at least one open WebSocket or SSE connection.
-  When their first connection opens → push `presence` with `online: true`. When their last one closes →
-  save `lastSeen = now` and push `online: false`. Push it to everyone who shares a chat with them.
-- P2P (additional feature): `signal` frames are relayed untouched to the user in `to`. They carry the WebRTC
-  offer / answer / ICE candidates. After that the two phones talk directly; P2P messages never reach the server.
-  SSE phones send them with `POST /api/signal`.
-- Receipts (WhatsApp ticks): add the user to the message's `deliveredTo` (and `readBy` if `"read"`; read implies delivered),
-  ignore the sender's own messages and non-members, set `receiptTime` from the **same increasing clock** as `serverTime`,
-  then push the receipt frame to all members of the chat. Only push the `messageIds` that actually changed.
-- The phone shows: ✓ = stored on server · grey ✓✓ = in `deliveredTo` of **every** other member · blue ✓✓ = in `readBy` of every other member.
+- The sender chooses the UUID and retains it on retry. The server authenticates the sender and supplies `senderId`, `senderName`, `serverTime`, `receiptTime`, `deliveredTo` and `readBy` on stored messages and push events. `sentAt` is client time in epoch milliseconds, and `serverTime` and `receiptTime` use one monotonically increasing server clock.
+- Omitted `kind` means text. Voice uses `kind: "voice"`, `mime`, `durationMs` and base64 audio in `text`. `durationMs` is a positive integer up to 120,000. Encrypted text or voice uses base64 TweetNaCl secretbox ciphertext in `text` and a base64 nonce representing 24 bytes.
+- A successful send returns `{ type: "ack", messageId, serverTime }`. A matching retry may add `duplicate: true`. The server rejects conflicting reuse of a message ID. WebSocket send rejection uses `{ type: "nack", messageId, error, status }`. Other WebSocket errors use `{ type: "error", message }`.
+- The server pushes message frames and conversation, presence, user, pin, signal and receipt updates. A receipt request carries `type: "receipt"`, `conversationId`, `messageIds`, and `status: "delivered"` or `"read"`. Send up to 1,000 IDs. WebSocket replies with a `receiptAck` frame with the confirmed fields and echoes an optional `requestId`. A receipt broadcast also carries `userId` and `receiptTime`. Read implies delivered.
+- A signal request contains `{ type: "signal", to, data }`. The recipient sees `{ type: "signal", from, data }`. WebRTC signaling is relayed between authorized contacts. The peer client verifies that direct payloads belong to its private conversation.
+- Plain text is bounded to 20,000 JavaScript code units, with an expanded ciphertext limit for encrypted text. Voice payloads are limited to 1,536,000 base64 characters. WebSocket frames and POST request bodies are limited to 2 MiB.
 
-### Protocol 1 — WebSocket
-- Connect: `ws://<laptop-ip>:3000/ws?token=<token>`
-- Frames above, one JSON text frame each. Ack comes back on the same socket.
+## Transport details and recovery
 
-### Protocol 2 — HTTP POST + Server-Sent Events
-- Receive: `GET /sse?token=<token>` → `Content-Type: text/event-stream`, each frame written as `data: {json}\n\n`
-  (send a `: ping\n\n` comment every ~15 s so the connection doesn't time out)
-- Receipts: `POST /api/receipt` with the `{type:"receipt", ...}` frame as the body → `200 { ok: true }`
-- Send: `POST /api/send` with the `{type:"message", payload}` frame as the body
-  - `200` → body is the ack frame
-  - `4xx` → `{ "error": "..." }` (refused, phone won't retry; except `401`)
-  - `5xx` / timeout → phone retries later
+**WebSocket** opens `/ws` and handles sends, ACKs, signaling and server pushes in one connection. It uses browser backoff after network closure. The server uses ping/pong heartbeats and closes invalid sessions with code 4001.
 
----
+**HTTP POST + SSE** opens an EventSource at `/sse`. The server sends `data: <JSON>\n\n` records and heartbeat comments. `POST /api/send` returns the acknowledgement in its response body. Receipts and signaling use their own POST endpoints. The browser’s EventSource normally reconnects on transient failures.
 
-## 3. REST endpoints (normal HTTP + JSON)
-
-All except register/login need the header `Authorization: Bearer <token>`.
-Errors: any non-2xx status with body `{ "error": "human readable message" }`.
-
-| Method & path | Body | Returns |
-|---|---|---|
-| `POST /api/register` | `{ username, password, displayName }` | `{ user, token }` |
-| `POST /api/login` | `{ username, password }` | `{ user, token }` |
-| `GET /api/me` | – | `user` |
-| `POST /api/logout` | – | `{ ok: true }` (deletes this token) |
-| `GET /api/users` | – | `[user]` |
-| `GET /api/conversations` | – | `[conversation]` (only mine, each with MY `pinnedAt`: ms or `null`) |
-| `PUT /api/conversations/:id/pin` | `{ pinned: true \| false }` | `{ conversationId, pinnedAt }` (max 3 pinned → `409`) |
-| `POST /api/conversations/private` | `{ userId }` | `conversation` (returns the existing one if it already exists) |
-| `POST /api/groups` | `{ name, memberIds: [] }` | `conversation` (creator is added automatically) |
-| `GET /api/conversations/:id/messages` | – | `[message]` history of one chat |
-| `GET /api/messages/missed?since=<serverTime>` | – | `[message]` in all my chats with `serverTime > since` **or** `receiptTime > since` (so ticks catch up after a reconnect) |
-
-`user = { id, username, displayName, online, lastSeen }` (never the password; `lastSeen` = ms, or `null` if never connected)
-`conversation = { id, type: "private" | "group", name, members: [userId], createdAt }`
-
----
-
-## 4. Reconnecting (how missed messages come back)
-
-Every time a phone becomes **online** (first connect AND every reconnect), the phone does:
-
-1. `GET /api/conversations` → maybe I was added to a group while offline
-2. `GET /api/messages/missed?since=<newest serverTime I have>` → everything I missed
-3. Re-send everything still in my outbox (same `messageId`s → server de-duplicates)
-
-This is the same for both protocols, so B and C only need to support the two endpoints above.
-
----
-
-## 5. Questions to settle in the meeting
-- [ ] Token format (random string from C's login, stored in a sessions table?)
-- [ ] Port (3000?) and does B's server serve the `client/` folder as static files?
-- [ ] Ask the TA: do WebSocket and HTTP POST + SSE count as our two application-layer protocols?
-- [ ] Server statistics page — B's (e.g. `/stats`), not part of the phone UI?
+**History** reconnects by requesting conversations, users and `/api/messages/missed?since=<cursor>`. The browser starts at zero on a fresh page. After applying a complete snapshot, it advances its cursor using the snapshot’s greatest message and receipt timestamp. A live push or send ACK cannot advance that cursor past a missing offline entry. The server checks membership on both message storage and history access. Encrypted content is decrypted on the endpoints.

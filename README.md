@@ -1,174 +1,80 @@
+# LAN Chat · CSEN 503
 
-# Networks-Messaging-Project
+One laptop hosts a real-time chat server. Team members join the same local network and use a mobile browser or the React Native app. A WebSocket client and an HTTP POST + Server-Sent Events client can exchange messages in the same conversation.
 
-A LAN chat system: phones on the same Wi-Fi chat through a server on a laptop, over two
-application-layer protocols (WebSocket, and HTTP POST + Server-Sent Events).
+## Start on Windows
 
-| Folder | What |
-|---|---|
-| [`server/`](server/README.md) | Node.js server: REST API, WebSocket, SSE, SQLite database, UDP-vs-TCP benchmark |
-| [`client/`](client/README.md) | Web app for the phone's browser (served by the server) |
-| [`mobile/`](mobile/README.md) | Native app (React Native / Expo) using the same server |
-| [`docs/`](docs/web-vs-native.md) | Web vs native comparison |
-
-## Quick start
-
-```bash
-cd server && npm install && npm start     # Node.js 22.13+
-```
-Open the printed `http://<laptop-ip>:3000` on every phone on the same Wi-Fi.
-
-## Additional features
-
-| Feature | Where |
-|---|---|
-| User registration + persistent database (history on any device) | `server/src/db.js`, `client/js/ui/authView.js` |
-| Group chats | `client/js/ui/newChatView.js`, server conversations |
-| Symmetric end-to-end encryption | `client/js/e2e.js` |
-| Web app vs native mobile app | `client/` vs `mobile/`, see `docs/web-vs-native.md` |
-| Advanced: UDP vs TCP performance | `server/bench/` |
-| Advanced: peer-to-peer (WebRTC) instead of client–server | `client/js/p2p.js` |
-
-Also: voice messages (🎤, on the https address), WhatsApp-style ✓/✓✓/blue ✓✓ receipts, online / last seen, pinned chats (up to 3), light & dark themes,
-offline outbox (no message loss) and messageId de-duplication (no duplicates).
-
-## Server details (Person B)
-
-One laptop serves a shared mailbox to multiple clients. Person B's server supports WebSocket and HTTP POST with Server-Sent Events (SSE). Traffic on either transport reaches recipients connected through either mode. The server commits each accepted message and its mailbox entries to SQLite before sending a receipt.
-
-- [Official requirements and verification](docs/requirements.md)
-- [Teammate integration contract](docs/team-contract.md)
-- [GitHub workflow and ownership](docs/workflow.md)
-- [Test and benchmark evidence](docs/verification.md)
-- [Person B study guide](docs/study-guide.md)
-- [UDP/TCP and direct-peer experiments](docs/variants.md)
-- [Three-page design report draft](docs/design-report-draft.pdf)
-
-## Run the server
-
-Install Node.js 24 or later and use a terminal at the repository root.
+Install Node.js 24 or later. From the repository root, run:
 
 ```powershell
 npm.cmd ci
-npm.cmd run demo
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+npm.cmd start
 ```
 
-On macOS and Linux, use `npm` in place of `npm.cmd`. The fixture server listens on `127.0.0.1:3000` by default and prints temporary tokens for `alice`, `bob`, and `charlie`. The three users belong to fixture group `team`. It uses `data/demo.sqlite` by default. Set `DEMO_DATABASE=:memory:` for a fresh mailbox each run. Press Ctrl+C to close network connections and the database.
+On macOS and Linux, use `npm ci`, `cp -n .env.example .env`, and `npm start`. The server creates SQLite tables on first start. Press Ctrl+C to stop it.
 
-For the integrated server, copy `.env.example` to `.env`, set `MESSAGING_SERVICES` to the team's adapter module, then run `npm.cmd start`. Set `MESSAGING_DATABASE` to the production mailbox path. The adapter supplies account and group checks and can serve the same-origin mobile web app and account routes. The adapter contract is documented separately.
+1. Open `http://localhost:3000` on the laptop. Register a demo account.
+2. Use `ipconfig` on Windows to find the IPv4 address of the interface on the demo network. On each phone, open `http://<laptop-ip>:3000/health`, then open the same address without `/health`. Register distinct accounts and open a private chat.
+3. In web settings, select **WebSocket** on one phone and **HTTP POST + SSE** on another. Send messages both ways.
+4. To run the native client, install dependencies with `npm.cmd --prefix mobile ci`, then run `npm.cmd --prefix mobile start`. Open the project with a compatible Expo runtime and enter the laptop's chat address. [Native setup](mobile/README.md)
 
-| Setting | Purpose |
+Use the HTTPS address with a certificate trusted by the phones for microphone and other secure-context features. It also protects credentials and sessions in transit. Plain HTTP is suitable for disposable accounts on an isolated lab network. If phone health fails, check the LAN address, private-network firewall allowance and Wi-Fi client isolation. [Demo and physical-device checklist](docs/demo-guide.md)
+
+| Environment variable | Default and use |
 | --- | --- |
-| `HOST` | IP or host to bind. The CLI defaults to `127.0.0.1`. Use the laptop LAN IP or `0.0.0.0` for the Wi-Fi demo. |
-| `PORT` | HTTP and WebSocket port. Defaults to `3000`. |
-| `MESSAGING_DATABASE` | Integrated SQLite mailbox, default `data/messages.sqlite`. |
-| `DEMO_DATABASE` | Fixture mailbox, default `data/demo.sqlite`. |
-| `MESSAGING_SERVICES` | Path to the team identity, directory, and application adapter module. |
-| `TLS_CERT`, `TLS_KEY` | PEM files for HTTPS and WSS. Configure both together. |
-| `TRUSTED_ORIGIN` | Exact browser origin when it differs from the server's request host, including scheme and port. |
+| `HOST` | `0.0.0.0` listens on all IPv4 interfaces. Use `127.0.0.1` for laptop-only testing. |
+| `PORT` | HTTP and WebSocket port, `3000`. |
+| `HTTPS_PORT` | HTTPS and WSS port, `3443`. Set `off` to disable. |
+| `DB_FILE` | `server/data/chat.db`. Use a separate absolute file path for rehearsal data. |
+| `TLS_DIR` | `server/data/tls` for the generated development certificate. |
+| `TLS_CERT`, `TLS_KEY` | Provide both PEM paths to use a certificate trusted by demo devices. |
 
-### Phone connection on Wi-Fi
+Relative paths in `.env` resolve from the shell's working directory. Start from the repository root.
 
-1. Join the laptop and phones to the same Wi-Fi network. Run `ipconfig` and find the Wi-Fi adapter's IPv4 address. On the laptop, set `HOST` to that address or `0.0.0.0`.
-2. Start the fixture server or integrated app. Open `http://<laptop-ip>:3000/health` on each phone to check reachability. With TLS, use HTTPS and a certificate the devices trust.
-3. Use the team's client to authenticate, select each transport, exchange messages, and test reconnection. Use different accounts on separate phones.
-4. If health works on the laptop and fails on the phones, check the listening address, firewall permissions for the private network, and Wi-Fi client isolation.
+## Features and architecture
 
-For a fixture-only rehearsal, open `http://<laptop-ip>:3000/demo/chat` on both phones, using the configured port if it differs. Paste the `alice` token on one phone and the `bob` token on the other, then choose a transport and sign in. To rehearse replay, disconnect one phone, send it a message, and reconnect it without closing the page. The fixture chat keeps its received cursor for that page session.
-
-The fixture server supports HTTP for an isolated lab network. The integrated browser app should use HTTPS and a secure session cookie. An encrypted message payload protects message content. TLS protects session credentials and transport traffic.
-
-### Manual protocol check
-
-Replace `<bob-token>` and `<alice-token>` with the tokens printed by the fixture process. Keep the SSE command running while you send the message from a second terminal.
-
-```powershell
-curl.exe -N -H "Authorization: Bearer <bob-token>" "http://127.0.0.1:3000/api/v1/events?after=0"
-```
-
-```powershell
-$headers = @{ Authorization = 'Bearer <alice-token>' }
-$send = @{
-  clientMessageId = [guid]::NewGuid().ToString()
-  to = @{ kind = 'user'; id = 'bob' }
-  payload = @{ kind = 'text'; text = 'Hello from POST' }
-} | ConvertTo-Json -Depth 4
-Invoke-RestMethod -Method Post -Headers $headers -ContentType 'application/json' -Body $send -Uri 'http://127.0.0.1:3000/api/v1/messages'
-```
-
-Bob sees a named SSE `message` event. Stop the stream, send a second message, and reopen it using the last saved sequence as `after`. The second message is replayed automatically. Fetch `/api/v1/history` to inspect the mailbox or `/api/v1/metrics` to inspect live statistics. Both require a session.
-
-To check WebSocket to SSE on the laptop, open `http://127.0.0.1:3000/health` in a browser. Run this in that page's developer console and keep Bob's SSE stream open.
-
-```js
-await fetch('/demo/session', {
-  method: 'POST',
-  headers: { Authorization: 'Bearer <alice-token>' },
-});
-const ws = new WebSocket('ws://' + location.host + '/ws?after=0');
-ws.onmessage = ({ data }) => {
-  const frame = JSON.parse(data);
-  console.log(frame);
-  if (frame.event === 'ready') {
-    ws.send(JSON.stringify({
-      v: 1, op: 'send', requestId: 'manual-send',
-      clientMessageId: crypto.randomUUID(),
-      to: { kind: 'user', id: 'bob' },
-      payload: { kind: 'text', text: 'Hello from WebSocket' },
-    }));
-  }
-};
-```
-
-Use `wss:` when the page is HTTPS. Close the socket with `ws.close()`.
-
-## Architecture
+| Feature | Implementation |
+| --- | --- |
+| Real-time private chat and isolated logs | Mobile web and native WebSocket clients, web POST/SSE mode |
+| Registration and cross-device history | Salted password hashes, revocable sessions and SQLite history |
+| Multi-user groups | Create a group, select at least two other registered users and send to its members |
+| Symmetric end-to-end encryption | Enable a shared secret in the conversation, distribute it out of band and unlock on each endpoint |
+| Web compared with native | Same accounts, server and WS frames, with an equivalent private-chat workload |
+| UDP compared with TCP | Socket-level echo and burst tools with measured latency, rate and delivery |
+| Direct peer messaging | WebRTC DataChannel for browser private chat, plus direct TCP chat without a central server |
+| Additional UI | Queued offline sends, delivery/read receipts, presence, pinned chats, voice notes and live stats |
 
 ```mermaid
 flowchart LR
-  Phone1[Phone client] <-->|WebSocket frames| WS[WebSocket adapter]
-  Phone2[Phone client] -->|HTTP POST| HTTP[HTTP adapter]
-  HTTP -->|SSE stream| Phone2
-  WS --> Router[Messaging service]
-  HTTP --> Router
-  Router --> Directory[Account and group adapter]
-  Router --> SQLite[(SQLite mailbox)]
-  SQLite --> Registry[Active stream registry]
-  Registry --> WS
-  Registry --> HTTP
+  Browser[Mobile browser] <-->|WebSocket or HTTP + SSE| Chat[Node.js chat server]
+  Native[Native app] <-->|WebSocket and HTTP API| Chat
+  Chat --> Route[Sessions and conversation routing]
+  Route --> DB[(SQLite)]
+  Browser <-->|Direct WebRTC DataChannel| Peer[Peer browser]
+  Chat -. Signaling .-> Peer
 ```
 
-- **Network and transport.** The laptop listens on one TCP port. The clients use a Wi-Fi address and keep a reusable WebSocket or HTTP stream open. WebSocket ping/pong and SSE comments help detect disconnected or stalled clients.
-- **Application.** The WebSocket endpoint accepts versioned JSON commands and emits correlated responses and push events. The HTTP implementation uses method, URL, JSON body, and status codes for requests, and named SSE frames for push delivery. Both share routing and storage rules.
-- **Session.** The server gets the sender from a verified Bearer token or same-origin `session` cookie. Account lookup and group membership use injected adapters. The server enforces audience checks before accepting each new message.
-- **Persistence.** SQLite is embedded and uses an atomic message-plus-mailbox transaction. A client-generated identifier lets the sender retry an ambiguous result. Each mailbox includes its user's received and sent items, which supports synchronized conversation history across devices.
-- **Delivery.** A newly attached stream emits `ready` and queries mailbox rows after the client's saved sequence. The same ordered reader handles live wake-ups. The client persists and deduplicates entries before advancing its cursor. Recipient ACKs are idempotent and separate from server acceptance.
-- **Security.** Text and encrypted envelopes have size limits. When encryption is enabled, ciphertext and its metadata pass through the server unchanged. The team's client handles encryption, decryption, and keys.
-- **Measurement.** The server tracks active streams, accepted and repeated sends, acknowledgement requests, emitted entries, and recent transmission rates. The benchmark measures same-clock sender-to-recipient latency, delivered throughput, and delivery success on matching workloads.
+The server identifies users from their session, validates conversation membership and saves each message before returning its acknowledgement. A retry uses the same message ID and payload. Clients merge server events and missed history by ID. Delivered and read receipts are separate from the server's storage acknowledgement. In WebRTC mode, the server relays signaling and direct messages stay on the participating endpoints. [Protocol and REST contract](client/API-CONTRACT.md) · [Server and database](server/README.md)
 
-Node.js runs the HTTP and WebSocket handlers on one event loop. `ws` implements WebSocket framing and Node supplies HTTP, test runner, timers, cryptographic UUIDs, and embedded SQLite. This stack keeps deployment on the demo laptop self-contained. [Node.js SQLite API](https://nodejs.org/api/sqlite.html) · [ws documentation](https://github.com/websockets/ws/blob/master/README.md)
-
-## Test and compare
+## Verify and reproduce
 
 ```powershell
 npm.cmd test
-npm.cmd run benchmark
-npm.cmd run benchmark:udp-tcp
-npm.cmd run benchmark:p2p
+npm.cmd run benchmark -- --messages 60 --pairs 1,4,8,16,32 --bytes 256 --encryption
+npm.cmd run benchmark:udp-tcp -- 500 256
+npm.cmd run benchmark:p2p -- 500 256
 ```
 
-The automated harness tests the actual transports and mailbox using test identity and group adapters. The WebSocket/SSE comparison uses the same payload and concurrency settings across modes. See [the verification matrix](docs/requirements.md) for test evidence and outstanding phone or teammate checks.
+The main benchmark starts its own server with disposable accounts and a temporary file-backed database. The two other benchmarks exercise raw sockets. The earlier versioned fixture remains available with `npm.cmd run demo` and with `--backend fixture` on the main benchmark. [Measurements and verification](docs/verification.md) · [Socket experiments](docs/variants.md) · [Web/native method](docs/web-vs-native.md)
 
-## Repository layout
-
-| Path | Role |
+| Path | Contents |
 | --- | --- |
-| `server.js` | CLI setup, environment configuration, adapter startup, and shutdown. |
-| `server/` | HTTP/WS/SSE handlers, validated protocol, routing, stream registry, mailbox, and metrics. |
-| `test/` | Automated scenarios and test adapters. |
-| `tools/` | Fixture server and chat page, messaging benchmark, and separate UDP/TCP and peer-to-peer experiments. |
-| `docs/` | Requirements, handoff, workflow, evidence, and evaluation preparation. |
-| `.env.example`, `package.json`, `package-lock.json` | Local startup options, scripts, and dependency versions. |
+| `server/src/`, `server/test/` | Production HTTP, WS, SSE, database, TLS and server tests |
+| `client/` | Browser UI, transport selection, reliability, cryptography and WebRTC |
+| `mobile/` | React Native client and performance export |
+| `tools/`, `server/bench/` | Benchmarks, direct-peer console and fixture tools |
+| `server.js`, other `server/*.js`, `test/` | Versioned protocol experiment, transport test helpers and variant tests |
+| `docs/` | Course rubric, verification evidence, demo, study and submission materials |
 
-Account registration, production group management, client-side encryption, and the mobile web and native interfaces are team integration work. For a complete demo, verify those components, then rehearse live messaging and the selected comparisons using the actual laptop and phones.
-
+[Requirements matrix](docs/requirements.md) · [Design PDF](docs/design-report.pdf) · [Five-minute demo](docs/demo-guide.md) · [Oral defense](docs/study-guide.md) · [Final integration report](docs/final-report.md)

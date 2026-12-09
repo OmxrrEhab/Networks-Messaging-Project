@@ -2,8 +2,8 @@
  * metrics.js — the numbers for "web app vs native app" (see docs/web-vs-native.md).
  *
  * Recorded the SAME way as the web app (client/js/metrics.js) so they can be compared:
- *   rtt      Send pressed → server ack received (same phone clock, ms)
- *   startup  app process start → chat list on screen (ms)
+ *   rtt      First WebSocket dispatch → server ack (same monotonic clock, ms)
+ *   startup  app JS initialization → first saved-session chat list layout (ms)
  * Saved on the phone. The Stats screen shows avg / p95 and can share a CSV.
  */
 
@@ -25,13 +25,13 @@ export async function loadMetrics() {
 const save = () => loaded && AsyncStorage.setItem(KEY, JSON.stringify(data)).catch(() => {});
 
 export function recordRtt({ chatType, encrypted, rttMs }) {
-  data.rtt.push({ at: Date.now(), chatType, encrypted, rttMs: Math.round(rttMs * 10) / 10 });
+  data.rtt.push({ at: Date.now(), chatType, encrypted, rttMs });
   if (data.rtt.length > MAX) data.rtt.shift();
   save();
 }
 
 export function recordStartup(ms) {
-  data.startup.push({ at: Date.now(), ms: Math.round(ms) });
+  data.startup.push({ at: Date.now(), ms });
   if (data.startup.length > MAX) data.startup.shift();
   save();
 }
@@ -42,18 +42,20 @@ function summary(values) {
   return {
     count: values.length,
     avg: values.reduce((a, b) => a + b, 0) / values.length,
-    p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))],
+    p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
     min: sorted[0],
     max: sorted[sorted.length - 1],
   };
 }
 
 export function table() {
-  const rows = [];
-  for (const chatType of ['private', 'group']) {
-    const values = data.rtt.filter((s) => s.chatType === chatType).map((s) => s.rttMs);
-    if (values.length) rows.push({ name: `RTT native-ws · ${chatType}`, ...summary(values) });
+  const groups = new Map();
+  for (const sample of data.rtt) {
+    const key = `${sample.chatType} · ${sample.encrypted ? 'encrypted' : 'plain'}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(sample.rttMs);
   }
+  const rows = Array.from(groups, ([key, values]) => ({ name: `RTT · ${key}`, ...summary(values) }));
   if (data.startup.length) rows.push({ name: 'Startup → chat list', ...summary(data.startup.map((s) => s.ms)) });
   return rows;
 }

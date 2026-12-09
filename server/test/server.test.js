@@ -5,7 +5,7 @@
  * Run: npm test
  */
 
-const { test } = require('node:test');
+const { after, test } = require('node:test');
 const assert = require('node:assert');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
@@ -18,6 +18,7 @@ const BASE = `http://localhost:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-test-'));
 const DB_FILE = path.join(TMP, 'test.db');
 const HTTPS_PORT = PORT + 1000;
+after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 function startServer() {
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, '..', 'src', 'server.js')], {
@@ -42,7 +43,7 @@ async function call(method, url, token, body) {
 
 function openWs(token) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${PORT}/ws?token=${token}`);
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws`, { headers: { Authorization: `Bearer ${token}` } });
     ws.frames = [];
     ws.on('message', (d) => ws.frames.push(JSON.parse(d)));
     ws.on('open', () => resolve(ws));
@@ -214,7 +215,9 @@ test('HTTPS door: same app and WebSocket over TLS (self-signed)', async () => {
     assert.match(page.cert.subjectaltname, /IP Address:127\.0\.0\.1/);
 
     const login = await call('POST', '/api/register', null, { username: 'tlsuser', password: 'pw1234' });
-    const ws = new WebSocket(`wss://localhost:${HTTPS_PORT}/ws?token=${login.body.token}`, { rejectUnauthorized: false });
+    const ws = new WebSocket(`wss://localhost:${HTTPS_PORT}/ws`, {
+      headers: { Authorization: `Bearer ${login.body.token}` }, rejectUnauthorized: false,
+    });
     ws.frames = [];
     ws.on('message', (d) => ws.frames.push(JSON.parse(d)));
     await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });

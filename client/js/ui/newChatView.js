@@ -37,12 +37,14 @@ export function createNewChatView({ onBack, onOpened, onNewGroup }) {
   );
 
   async function start(userId) {
+    const current = state.me;
     try {
       const conv = await api.createPrivateChat(userId); // returns the existing chat if there is one
+      if (state.me !== current) return;
       upsertConversation(conv);
       onOpened(conv.id);
     } catch (err) {
-      toast(err.message);
+      if (state.me === current) toast(err.message);
     }
   }
 
@@ -70,6 +72,7 @@ export function createNewGroupView({ onBack, onOpened }) {
   const list = h('ul', { class: 'chat-list' });
   const counter = h('span', { class: 'muted' });
   const createBtn = h('button', { class: 'btn primary wide', onclick: create }, 'Create group');
+  let forUser = null;
 
   const el = h(
     'section',
@@ -85,15 +88,17 @@ export function createNewGroupView({ onBack, onOpened }) {
     const name = nameInput.value.trim();
     if (!name) return toast('Give the group a name');
     if (selected.size < 2) return toast('Pick at least 2 people');
+    const current = state.me;
     createBtn.disabled = true;
     try {
       const conv = await api.createGroup(name, [...selected]);
+      if (state.me !== current) return;
       upsertConversation(conv);
       nameInput.value = '';
       selected.clear();
       onOpened(conv.id);
     } catch (err) {
-      toast(err.message);
+      if (state.me === current) toast(err.message);
     } finally {
       createBtn.disabled = false;
     }
@@ -106,6 +111,12 @@ export function createNewGroupView({ onBack, onOpened }) {
   }
 
   function update() {
+    if (state.me !== forUser) {
+      forUser = state.me;
+      selected.clear();
+      nameInput.value = '';
+      counter.textContent = '';
+    }
     replaceChildren(
       list,
       otherUsers().map((u) =>

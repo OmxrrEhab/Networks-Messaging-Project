@@ -45,14 +45,24 @@ function pickMime() {
  */
 export async function startRecording() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-  const mime = pickMime();
-  const recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: BITRATE });
+  const release = () => stream.getTracks().forEach((track) => track.stop());
   const chunks = [];
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  let recorder;
+  let recordingError;
+  const mime = pickMime();
   const started = performance.now();
-  recorder.start(250); // a chunk every 250 ms
-
-  const release = () => stream.getTracks().forEach((t) => t.stop()); // turn the mic (and its red dot) off
+  try {
+    recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: BITRATE });
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.onerror = (event) => {
+      recordingError = event.error || new Error('Recording failed');
+      release();
+    };
+    recorder.start(250); // a chunk every 250 ms
+  } catch (err) {
+    release();
+    throw err;
+  }
 
   return {
     elapsed: () => performance.now() - started,
@@ -63,15 +73,24 @@ export async function startRecording() {
     },
     stop() {
       return new Promise((resolve, reject) => {
-        recorder.onstop = async () => {
+        const finish = async () => {
           release();
-          const durationMs = Math.round(performance.now() - started);
-          const type = recorder.mimeType || mime || 'audio/webm';
-          const blob = new Blob(chunks, { type });
-          if (blob.size === 0) return reject(new Error('Nothing was recorded'));
-          resolve({ base64: await blobToBase64(blob), mime: type, durationMs: Math.min(durationMs, MAX_VOICE_MS) });
+          if (recordingError) return reject(recordingError);
+          try {
+            const durationMs = Math.round(performance.now() - started);
+            const type = recorder.mimeType || mime || 'audio/webm';
+            const blob = new Blob(chunks, { type });
+            if (!blob.size) throw new Error('Nothing was recorded');
+            resolve({ base64: await blobToBase64(blob), mime: type, durationMs: Math.min(durationMs, MAX_VOICE_MS) });
+          } catch (err) {
+            reject(err);
+          }
         };
-        recorder.stop();
+        if (recorder.state === 'inactive') void finish();
+        else {
+          recorder.onstop = finish;
+          recorder.stop();
+        }
       });
     },
   };
@@ -101,41 +120,30 @@ export function formatDuration(ms) {
 
 /* ---------------- playing ---------------- */
 
-const players = new Map(); // messageId → { el, audio, url, key }
+const players = new Map(); // messageId → { el, audio, decoded }
 const MAX_PLAYERS = 60;    // keep memory small: forget the oldest players
-let playing = null;        // only one voice message plays at a time
+let playing = null;        // only one decoded audio source is active at a time
 
 /**
  * The player element for a voice message (the same element every time the
  * chat is re-drawn, so playback isn't interrupted by new messages arriving).
  */
 export function voicePlayer(msg, { mine }) {
-  // Re-make the player if the message changed meaningfully (e.g. its secret was entered later).
-  const key = `${msg.encrypted}|${msg.encrypted ? e2e.isEnabled(msg.conversationId) : ''}|${msg.text.length}`;
+  const opened = e2e.decrypt(msg);
+  const decoded = opened.ok ? opened.text : opened.reason;
   const cached = players.get(msg.messageId);
-  if (cached && cached.key === key) return cached.el;
+  if (cached?.decoded === decoded && cached.mime === msg.mime) return cached.el;
   if (cached) forget(msg.messageId);
 
-  const opened = e2e.decrypt(msg); // once per player, not on every re-draw
   if (!opened.ok) {
     const el = h('div', { class: 'voice locked' },
       opened.reason === 'no-key' ? '🔒 Encrypted voice message — tap 🔓 above and enter the chat secret' : '🔒 Cannot decrypt — wrong secret?');
-    remember(msg.messageId, { el, key });
-    return el;
-  }
-
-  let url;
-  try {
-    url = URL.createObjectURL(base64ToBlob(opened.text, msg.mime || 'audio/webm'));
-  } catch {
-    const el = h('div', { class: 'voice locked' }, '⚠️ Broken voice message');
-    remember(msg.messageId, { el, key });
+    remember(msg.messageId, { el, decoded, mime: msg.mime });
     return el;
   }
 
   const audio = new Audio();
-  audio.preload = 'metadata';
-  audio.src = url;
+  audio.preload = 'none';
   const total = msg.durationMs || 0;
 
   const button = h('button', { class: 'voice-play', type: 'button', 'aria-label': 'Play voice message' }, '▶');
@@ -156,8 +164,22 @@ export function voicePlayer(msg, { mine }) {
 
   button.onclick = () => {
     if (audio.paused) {
-      if (playing && playing !== audio) playing.pause();
-      playing = audio;
+      if (playing?.audio !== audio) {
+        playing?.release();
+        try {
+          const url = URL.createObjectURL(base64ToBlob(decoded, msg.mime || 'audio/webm'));
+          audio.src = url;
+          playing = { audio, release: () => {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+            URL.revokeObjectURL(url);
+            playing = null;
+          } };
+        } catch {
+          return toast('Broken voice message');
+        }
+      }
       audio.play().catch(() => toast("This phone can't play this voice message format"));
     } else audio.pause();
   };
@@ -186,29 +208,27 @@ export function voicePlayer(msg, { mine }) {
     button.disabled = true;
   };
 
-  remember(msg.messageId, { el, audio, url, key });
+  remember(msg.messageId, { el, audio, decoded, mime: msg.mime });
   return el;
 }
 
 function remember(id, player) {
   players.set(id, player);
   while (players.size > MAX_PLAYERS) {
-    const oldest = players.keys().next().value;
-    if (players.get(oldest)?.audio === playing) break; // never drop the one that's playing
-    forget(oldest);
+    const evict = [...players].find(([, candidate]) => !candidate.audio || candidate.audio !== playing?.audio);
+    if (evict) forget(evict[0]);
   }
 }
 
 function forget(id) {
   const p = players.get(id);
   if (!p) return;
-  p.audio?.pause();
-  if (p.url) URL.revokeObjectURL(p.url);
+  if (p.audio && p.audio === playing?.audio) playing.release();
   players.delete(id);
 }
 
 /** Logout: stop everything and free memory. */
 export function forgetAllPlayers() {
-  for (const id of [...players.keys()]) forget(id);
-  playing = null;
+  playing?.release();
+  players.clear();
 }
