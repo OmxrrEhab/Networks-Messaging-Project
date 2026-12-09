@@ -13,7 +13,7 @@ Restart the server, or log in on a different phone, and the full history is stil
 cd server
 npm install        # only dependency: ws
 npm start          # → prints http://<laptop-ip>:3000
-npm test           # end-to-end test (both protocols + restart)
+npm test           # end-to-end (both protocols + restart), accounts, and database unit tests
 ```
 
 It also serves **`https://<laptop-ip>:3443`** with a self-signed certificate (made by `src/tls.js`, saved in
@@ -35,6 +35,8 @@ To start from an empty database, stop the server and delete the `data/` folder.
 | `src/server.js` | REST API, WebSocket (`/ws`), SSE (`/sse` + `POST /api/send`), presence, static files |
 | `bench/udp-tcp.js` | UDP vs TCP benchmark (advanced option), see [`bench/README.md`](bench/README.md) |
 | `test/server.test.js` | Starts the server on a temp DB, chats over both protocols, restarts, checks history |
+| `test/accounts.test.js` | Password rules, logout closing WebSocket/SSE connections, stats |
+| `test/db.test.js` | Unit tests for `db.js`: hashing, duplicates, ordering, missed-message sync, receipts, groups |
 
 ## How it guarantees the requirements
 
