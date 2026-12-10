@@ -11,9 +11,14 @@
 | Native build and configuration | Passed | Expo Doctor 20/20. Android and iOS Hermes bundle exports and Expo fingerprint passed. |
 | Clean Windows snapshot | Passed | Fresh root install, all 52 tests, live HTML, invalid PORT rejection, health over loopback and the laptop's Ethernet IPv4. Root packages alone were sufficient. |
 | Supply-chain check | Passed | `npm audit --omit=dev` reported zero known vulnerabilities for the locked root, server and native installation at review time. |
-| Physical device checks | Pending | All-device Wi-Fi delivery and recovery, physical microphone/codecs, Expo Go or native build UI, certificate trust and matched web/native timing. Earlier two phones reached a health endpoint. |
 
 Run the root and production server tests together with `npm.cmd test`. For the browser, install with `npm.cmd ci --prefix client/dev`, set `BROWSER_EXECUTABLE` to Chrome or Chromium, then run `npm.cmd test --prefix client/dev`. For native, run `npm.cmd ci --prefix mobile` then `npm.cmd test --prefix mobile`. [Browser tests](../client/README.md) · [Native checks](../mobile/README.md) · [Physical verification](demo-guide.md)
+
+## Physical iPhone 13 verification
+
+A team member verified native application functionality and live server statistics in Expo Go on a physical iPhone 13. Using the same handset and server for private, unencrypted WebSocket messaging, Safari measured 23.9 ms mean and 28.0 ms p95 sender-to-server-ACK RTT. React Native in Expo Go measured 45.8 ms mean and 52.2 ms p95. Each client contributed 20 accepted samples. [Conditions, definition and limits](web-vs-native.md)
+
+The all-team-phone Wi-Fi rehearsal, on-device recovery checks, microphone and codec checks, and certificate trust checks remain separate demo tasks. [Physical verification](demo-guide.md)
 
 ## Production WebSocket and POST/SSE
 
@@ -60,4 +65,4 @@ The browser regression verifies that a direct DataChannel message reaches its in
 | WebRTC direct | 50/50 | 34.37 | 45.52 |
 | Encrypted WebSocket relay | 50/50 | 37.32 | 47.54 |
 
-A second controlled run also delivered every message and measured 33.94, 35.04 and 36.17 ms mean in the same order. Relay and direct changed relative order between the two runs. The data does not establish a stable performance advantage. Run with `BROWSER_COMPARE_SAMPLES=50` to enable the browser timing workload. Physical Wi-Fi and native handset measurements remain open.
+A second controlled run also delivered every message and measured 33.94, 35.04 and 36.17 ms mean in the same order. Relay and direct changed relative order between the two runs. The data does not establish a stable performance advantage. Run with `BROWSER_COMPARE_SAMPLES=50` to enable the browser timing workload. A physical Wi-Fi run of this browser topology comparison remains open.

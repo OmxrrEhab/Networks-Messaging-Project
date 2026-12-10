@@ -2,18 +2,18 @@
 
 ## READY WITH DOCUMENTED LIMITATIONS
 
-The laptop service, two real-time protocols, browser and native clients, and all six additional feature implementations are integrated. Automated verification passed on the available host. The most important remaining evidence is the actual three-phone rehearsal and matched WebSocket timings on a handset. The native protocol and cryptography tests used the live server, and both platform bundles compiled. The native UI and phone-specific behaviors still require a device. [Requirements and evidence](requirements.md)
+The laptop service, two real-time protocols, browser and native clients, and all six additional feature implementations are integrated. Automated verification passed on the available host. A physical iPhone 13 run confirmed native app functionality and live server statistics and measured matched Safari and Expo Go WebSocket RTT. The three-phone rehearsal and device-specific checks below remain open. [Requirements and evidence](requirements.md) · [Physical comparison](web-vs-native.md)
 
 ## Mandatory and additional completion
 
-The core includes a LAN listener, concurrent users, bidirectional private chat, separate conversation logs, WebSocket and HTTP POST/SSE interoperability, reconnect catch-up, durable retries, duplicate suppression, stream isolation and authenticated live stats. Production and fixture tests are reported separately. LAN-IP health and live HTML passed from a clean Windows snapshot. Team-phone verification, timing and attendance remain assessment tasks. [Verification](verification.md) · [Demo](demo-guide.md)
+The core includes a LAN listener, concurrent users, bidirectional private chat, separate conversation logs, WebSocket and HTTP POST/SSE interoperability, reconnect catch-up, durable retries, duplicate suppression, stream isolation and authenticated live stats. Production and fixture tests are reported separately. LAN-IP health and live HTML passed from a clean Windows snapshot. The team still needs to time the three-phone rehearsal and attend the assessment. [Verification](verification.md) · [Demo](demo-guide.md)
 
 | Additional feature | Final implementation and evidence |
 | --- | --- |
 | Accounts and persistent history | Real registration, login, logout, authorization and SQLite history. Production tests verified restart and the Chromium test restored history on another session. |
 | Multi-user groups | Browser and native can create groups and exchange messages. Production tests covered membership and group fanout, including offline delivery. |
 | Symmetric E2E encryption | Both clients use compatible authenticated secretbox payloads. Tests checked wrong and correct keys, Unicode interop, opaque stored ciphertext and group delivery. |
-| Web versus native | Both clients implement matched private WS messaging and export comparable first-send-to-server-ACK samples. Browser E2E, native adapter and Android/iOS JS exports passed. Paired physical measurements are pending. |
+| Web versus native | Both clients measure first-transmission-to-server-ACK RTT. A matched iPhone 13 run collected 20 samples per app. Safari averaged 23.9 ms and React Native in Expo Go averaged 45.8 ms. [Physical comparison](web-vs-native.md) |
 | UDP versus TCP | Controlled actual sockets returned 500/500 echoes per mode. A second two-process run exercised the burst script and exposed differing observed loss. |
 | Peer-to-peer | Browser WebRTC direct delivery, reload persistence and lost-peer-ACK fallback passed. Standalone TCP peers exchanged messages without a relay. Direct versus relayed paths were measured. |
 
@@ -42,25 +42,36 @@ The core includes a LAN listener, concurrent users, bidirectional private chat, 
 
 [Detailed test evidence and reproduction](verification.md) · [Raw production benchmark](benchmark-results.json) · [UDP/TCP and peer experiments](variants.md)
 
+### Physical iPhone 13 comparison
+
+Both applications ran on the same handset against the same messaging server. Each used WebSocket for unencrypted private messages. RTT was measured on the sender from the first transmission attempt until receipt of the matching server acceptance ACK. The interval includes server processing and excludes the time a message spends queued before its first attempt. The p95 is the nearest-rank 95th percentile of the 20 samples per app.
+
+| Client | Samples | Mean RTT (ms) | p95 RTT (ms) |
+| --- | ---: | ---: | ---: |
+| Safari web app | 20 | 23.9 | 28.0 |
+| React Native in Expo Go | 20 | 45.8 | 52.2 |
+
+Safari's mean RTT was about 47.8% lower than Expo Go's in this run, using the native mean as the denominator. Native app functionality and live server statistics were also verified on the same handset. The comparison covers one handset, one server, and 20 samples per client. It characterizes the native app running inside Expo Go. A standalone release build and other devices or workloads would need their own measurements. [Measurement method and scope](web-vs-native.md)
+
 ## Deployment, limitations and submission
 
 | Priority | Outstanding item | Required evidence or action |
 | --- | --- | --- |
-| High | Physical demo verification and comparative handset results | Run all three phones on the demo LAN, confirm native UI and mixed protocols, disconnect/reconnect, test server restart, and export matched WebSocket metrics from web and native. |
+| High | Physical demo verification | Run all three phones on the demo LAN, show mixed protocols, disconnect and reconnect, and test server restart. |
 | High | Private assessment logistics | Confirm assigned TA, the three-person approval recorded by the team, roster, formation receipt and the appointment. Rehearse under five minutes, bring all members and print the report. |
 | Medium | Device trust and audio | Check certificate trust, microphone permissions and codec playback on each required phone. Test physical WebRTC with the intended AP configuration. |
 | Medium | Physical LAN performance | Repeat the controlled procedure on the scheduled demo Wi-Fi. Use two team computers for the raw-socket LAN experiment if available. |
 | Low | Scope of the LAN implementation | Groups fix members at creation. Full history is returned in one response. WebRTC phone-to-phone mode is browser-only and direct messages stay in local endpoint history. Native cold-start session validation requires server reachability. |
 
-The team should review the GitHub submission link and all final diffs, then publish the approved branch with the PDF. The report is three A4 pages, bullet structured, single-spaced and uses 11–12 pt text. The markdown source is editable. The handout also requires a physical copy and each student's oral defense. [Design PDF](design-report.pdf) · [Editable source](design-report.md) · [Study guide](study-guide.md) · [GitHub workflow](workflow.md)
+Review the GitHub submission link and final diff before assessment. The report is three A4 pages, bullet structured, single-spaced and uses 11–12 pt text. The markdown source is editable. The handout also requires a physical copy and each student's oral defense. [Design PDF](design-report.pdf) · [Editable source](design-report.md) · [Study guide](study-guide.md) · [GitHub workflow](workflow.md)
 
-AI assisted final integration review, implementation changes, automated tests, measurements and documentation. Each team member should validate their assigned work and rehearse tracing it through the integrated system.
+AI assisted final integration review, implementation changes, automated tests, measurement tooling and documentation. The iPhone 13 measurements are team-reported. Each team member should validate their assigned work and rehearse tracing it through the integrated system.
 
-## Git handoff
+## Branch and review handoff
 
-The working branch is `final-integration` at `132b48c`. The changes listed below are unstaged or untracked. The repository's existing commits and contributor attribution are preserved. `origin` targets the existing team GitHub repository.
+The integration and physical-device evidence are on `final-integration`. `132b48c` is the baseline for the original integration inventory below. `origin` targets the existing team GitHub repository.
 
-**Suggested commit and pull request title**
+**Suggested pull request title**
 
 Integrate and verify the CSEN 503 LAN chat system
 
@@ -69,23 +80,10 @@ Integrate and verify the CSEN 503 LAN chat system
 - Use the production LAN server from root and complete browser/native transport and account integration.
 - Fix reconnect and duplicate handling, session auth, delivery confirmation, and peer fallback. Add native group creation, E2E encryption, voice capture, and monitoring.
 - Compare WebSocket and POST/SSE on the real service, and document the UDP/TCP, direct/relay, and encryption results.
-- Verification includes 52 server and networking tests, a live Chromium scenario, two native tests, Expo Doctor and Android/iOS bundle exports. Physical demo checks and matched handset timing are pending.
+- Include automated server, browser and native test evidence, Expo Doctor and Android/iOS bundle exports, and the matched physical iPhone 13 RTT results. The three-phone demo rehearsal remains open.
 - Include the requirement matrix, measured observations, three-page design report, demo plan and oral-defense guide.
 
-Run these commands only when the team authorizes publishing:
-
-```powershell
-git status --short --branch
-git add -- .env.example .gitignore README.md package.json package-lock.json client docs mobile server test tools
-git diff --cached --check
-git diff --cached --stat
-git commit -m "Integrate and verify the CSEN 503 LAN chat system"
-git push -u origin final-integration
-```
-
-Open a pull request from `final-integration` into `main` using the title and description above.
-
-## File inventory
+## Original integration file inventory
 
 ### Added (11)
 

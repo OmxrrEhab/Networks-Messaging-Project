@@ -11,7 +11,7 @@ Each member has one minute. Explain a concrete behavior, point to the module tha
 - **Persistence.** `users` holds salted password digests. `sessions` binds a credential to its account. `conversations` and `members` define the audience. `messages`, `receipts` and `pins` retain history, delivery/read state, and per-user pinned chats.
 - **End-to-end encryption.** Both endpoints derive the same 32-byte secretbox key from the shared conversation secret and context. A fresh 24-byte random nonce gives fresh encryption for each message. XSalsa20-Poly1305 encrypts and authenticates the payload. The backend can see sender, audience, timing, nonce and ciphertext length.
 - **Direct path.** Browser peers exchange signaling through authenticated server routes and establish a WebRTC DataChannel. ICE chooses a reachable path. SCTP carries ordered reliable application messages over DTLS. A direct peer ACK has a different endpoint from an acceptance ACK returned by the server. The separate TCP console mode establishes one stream between two peer processes.
-- **Comparison.** Mean recipient latency is elapsed milliseconds from submission to the recipient probe observing a message on the same clock. Throughput is unique received events per measured second. Success is expected deliveries observed before a fixed deadline. The web/native sender's RTT ends at a server ACK and uses the same handset clock for start and end.
+- **Comparison.** Mean recipient latency is elapsed milliseconds from submission to the recipient probe observing a message on the same clock. Throughput is unique received events per measured second. Success is expected deliveries observed before a fixed deadline. The web/native comparison uses the sender's monotonic clock from the first WebSocket transmission attempt to the matching server acceptance ACK.
 
 [Live API contract](../client/API-CONTRACT.md) · [Measured results](verification.md) · [Design PDF](design-report.pdf)
 
@@ -36,6 +36,8 @@ Each member has one minute. Explain a concrete behavior, point to the module tha
 - **Where does reconnect get initiated?** Check `client/js/transport/` and `mobile/src/connection.js`. The application triggers a catch-up cycle and resends queued messages after reconnect. The browser offers a WS/SSE selector. Native WS provides the matched comparison path.
 - **How does UI avoid duplicate and stale entries?** The stores merge by ID and separate account-scoped state. Transport/session transitions prevent obsolete asynchronous work from writing into the new account. Delivery status comes from server or peer receipt events.
 - **Where do measurement and render costs differ?** Browser uses the DOM. Native uses platform views and a JS runtime. Compare the same server path and acknowledgement boundary, and label startup clocks separately.
+- **What did the physical comparison measure?** Safari and React Native through Expo Go ran on the same iPhone 13, with the same server and unencrypted private WebSocket messages. Each recorded 20 sender-to-server-ACK RTTs. Safari measured 23.9 ms mean and 28.0 ms p95. Expo Go measured 45.8 ms mean and 52.2 ms p95. Safari's mean was about 47.8% lower in this run. [Physical comparison](web-vs-native.md)
+- **How should we interpret the comparison?** It describes one handset, server, workload, and 20 samples per app. Expo Go is the host used for the native run. A standalone release build would need its own measurement. The test also confirmed native app functionality and live server statistics on the handset.
 
 ## B · Networking and experiments
 
