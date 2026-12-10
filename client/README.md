@@ -41,7 +41,7 @@ npm.cmd test --prefix client/dev
 
 For an existing Chrome or Chromium install, set `BROWSER_EXECUTABLE` to its absolute executable path and skip the Playwright browser download. The test starts and stops the production server on a temporary loopback port and database. It uses isolated phone-width browser profiles and Chromium’s synthetic microphone. Set `BROWSER_COMPARE_SAMPLES` to an integer from 1 to 100 to change the number of measured rounds per variant.
 
-The refresh suite uses desktop and iPhone browser profiles and verifies both WebSocket and HTTP POST + SSE. It covers session and conversation restoration, message delivery on the chat list, history and scroll restoration, and access changes. Run it in Chromium with `npm.cmd run test:refresh --prefix client/dev`, or use Playwright WebKit on Windows:
+The refresh and recovery suite uses desktop and iPhone browser profiles. It verifies session, conversation, history and scroll restoration for both protocols. Its WebSocket tests simulate Wi-Fi and foreground events, stalled sockets and missing acknowledgements, and restart the test server. Run it in Chromium with `npm.cmd run test:refresh --prefix client/dev`, or use Playwright WebKit on Windows:
 
 ```powershell
 npm.cmd exec --prefix client/dev -- playwright-core install webkit
@@ -49,5 +49,12 @@ $env:BROWSER_ENGINE = 'webkit'
 npm.cmd run test:refresh --prefix client/dev
 Remove-Item Env:BROWSER_ENGINE
 ```
+
+## Retest WebSocket recovery on an iPhone
+
+1. Start the app with `npm.cmd start` and open the printed LAN address in Safari. Select **WebSocket**. Open the same conversation on a second device under a different account.
+2. While inside the conversation, turn Wi-Fi off, send a message from each device, then restore Wi-Fi and return to Safari. Time how long it takes the status to become **Online** after Safari is visible and Wi-Fi is available. Check that the same conversation stays open and that each message appears once. Repeat from the chat list and watch the new preview without opening the chat.
+3. Lock the iPhone for about 5 seconds, then for at least 60 seconds. Repeat by switching to another app and back. After each return, leave Safari on the same screen and have the other device send a message.
+4. Stop and restart the server with the same database. Confirm that queued messages arrive once in order after recovery. Refresh an open conversation to check that its history and position are restored, then switch to **HTTP POST + SSE** and repeat the network interruption.
 
 The browser mock is available through `/?mock=1` or by serving the client folder independently with a static development server. It uses named sample accounts such as `ali` and `sara`, each with password `1234`. Playwright starts the main server and exercises its actual SQLite and network paths.

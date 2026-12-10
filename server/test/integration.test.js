@@ -224,6 +224,76 @@ test('HTTP and WebSocket reject malformed input without interrupting valid traff
   assert.equal((await request('/api/me', auth)).status, 200);
 });
 
+test('WebSocket probes are correlated, confined to their socket, and respect session expiry', async (t) => {
+  const { user, token } = await register('probeuser');
+  const auth = bearer(token);
+  const socket = openSocket(t, auth);
+  const other = openSocket(t, auth);
+  const frames = [];
+  const otherFrames = [];
+  socket.on('message', (raw) => frames.push(JSON.parse(raw)));
+  other.on('message', (raw) => otherFrames.push(JSON.parse(raw)));
+  await Promise.all([once(socket, 'open'), once(other, 'open')]);
+
+  const invalid = waitForFrame(socket, ({ type }) => type === 'error');
+  socket.send(JSON.stringify({ type: 'ping' }));
+  assert.deepEqual(await invalid, { type: 'error', message: 'Invalid requestId' });
+
+  const beforeProbe = await (await request('/api/stats', auth)).json();
+  const probe = (target, requestId) => {
+    const pong = waitForFrame(target, (frame) => frame.type === 'pong' && frame.requestId === requestId);
+    target.send(JSON.stringify({ type: 'ping', requestId }));
+    return pong;
+  };
+  assert.deepEqual(await probe(socket, 'probe-1'), { type: 'pong', requestId: 'probe-1' });
+  assert.deepEqual(await probe(other, 'probe-2'), { type: 'pong', requestId: 'probe-2' });
+  assert.deepEqual(otherFrames.filter(({ type }) => type === 'pong').map(({ requestId }) => requestId), ['probe-2']);
+  assert.deepEqual(await (await request('/api/messages/missed?since=0', auth)).json(), []);
+  const afterProbe = await (await request('/api/stats', auth)).json();
+  assert.equal(afterProbe.acceptedMessages, beforeProbe.acceptedMessages);
+  assert.equal(afterProbe.acknowledgements, beforeProbe.acknowledgements);
+  assert.deepEqual(afterProbe.deliveredEvents, beforeProbe.deliveredEvents);
+
+  const database = new DatabaseSync(process.env.DB_FILE);
+  try {
+    database.prepare('UPDATE sessions SET created_at = 0 WHERE user_id = ?').run(user.id);
+  } finally {
+    database.close();
+  }
+  const closed = once(socket, 'close');
+  socket.send(JSON.stringify({ type: 'ping', requestId: 'expired-probe' }));
+  assert.equal((await closed)[0], 4001);
+  assert.deepEqual(frames.filter(({ type }) => type === 'pong').map(({ requestId }) => requestId), ['probe-1']);
+});
+
+test('WebSocket replacement retires only the matching client in the same session', async (t) => {
+  const { token } = await register('recoveryscope');
+  const auth = bearer(token);
+  const login = await request('/api/login', {}, credentials('recoveryscope'));
+  assert.equal(login.status, 200);
+  const otherAuth = bearer((await login.json()).token);
+  const socket = openSocket(t, auth, '/ws?clientId=browser-a');
+  const sibling = openSocket(t, auth, '/ws?clientId=browser-b');
+  const otherSession = openSocket(t, otherAuth, '/ws?clientId=browser-a');
+  const legacy = openSocket(t, auth);
+  await Promise.all([socket, sibling, otherSession, legacy].map((ws) => once(ws, 'open')));
+
+  const retired = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
+  const replacement = openSocket(t, auth, '/ws?clientId=browser-a');
+  await once(replacement, 'open');
+  await retired;
+
+  const invalid = openSocket(t, auth, '/ws?clientId=');
+  assert.equal((await once(invalid, 'close', { signal: AbortSignal.timeout(3000) }))[0], 1008);
+  for (const ws of [replacement, sibling, otherSession, legacy]) {
+    const pong = waitForFrame(ws, ({ type }) => type === 'pong');
+    ws.send(JSON.stringify({ type: 'ping', requestId: 'still-connected' }));
+    assert.deepEqual(await pong, { type: 'pong', requestId: 'still-connected' });
+  }
+  const { activeConnections } = await (await request('/api/stats', auth)).json();
+  assert.deepEqual(activeConnections, { total: 4, ws: 4, sse: 0 });
+});
+
 test('an interrupted database write receives no acknowledgement and can be retried', async () => {
   const [alice, bob] = await Promise.all(['faultalice', 'faultbob'].map(register));
   const auth = bearer(alice.token);

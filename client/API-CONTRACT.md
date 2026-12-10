@@ -55,7 +55,9 @@ Clients transmit one JSON envelope per WebSocket text frame or HTTP POST send bo
 
 ## Transport details and recovery
 
-**WebSocket** opens `/ws` and handles sends, ACKs, signaling and server pushes in one connection. It uses browser backoff after network closure. The server uses ping/pong heartbeats and closes invalid sessions with code 4001.
+**WebSocket** opens `/ws` and handles sends, ACKs, signaling and server pushes in one connection. A browser sends its expected `user` and a random `clientId` per document. For an authenticated session, a new socket with the same `clientId` replaces its predecessor. Other tabs and devices use independent connections.
+
+The browser sends `{ "type": "ping", "requestId": "…" }` on connection and to verify liveness. The authenticated server returns `{ "type": "pong", "requestId": "…" }` to that socket. The browser uses the matching reply to confirm a usable connection, and opens a fresh socket if a resumed connection fails the check. Handshakes have a deadline. Retries back off while the server remains unavailable. The server separately uses WebSocket control-frame heartbeats and closes invalid sessions with code 4001.
 
 **HTTP POST + SSE** opens an EventSource at `/sse`. The server sends `data: <JSON>\n\n` records and heartbeat comments. `POST /api/send` returns the acknowledgement in its response body. Receipts and signaling use their own POST endpoints. The browser’s EventSource normally reconnects on transient failures.
 

@@ -518,10 +518,18 @@ async function start() {
       socket.close(error instanceof ClientError ? 4001 : 1011, 'Session unavailable');
       return;
     }
+    const clientId = url.searchParams.get('clientId');
+    try {
+      if (clientId !== null) db.validateId(clientId, 'clientId');
+    } catch {
+      socket.close(1008, 'Invalid clientId');
+      return;
+    }
     const { user: me, token } = session;
     let pong = true;
     const connection = {
       kind: 'ws',
+      clientId,
       send(value) {
         if (socket.readyState !== WebSocket.OPEN) return false;
         if (socket.bufferedAmount + Buffer.byteLength(value) > MAX_BUFFERED) {
@@ -555,6 +563,10 @@ async function start() {
           const { requestId } = frame;
           if (requestId !== undefined) db.validateId(requestId, 'requestId');
           reply({ type: 'receiptAck', requestId, ...handleReceipt(me, frame) });
+        } else if (frame.type === 'ping') {
+          const { requestId } = frame;
+          db.validateId(requestId, 'requestId');
+          reply({ type: 'pong', requestId });
         } else if (frame.type === 'signal') relaySignal(me, frame);
         else throw new ClientError(400, 'Unknown frame type');
       } catch (error) {
@@ -564,6 +576,13 @@ async function start() {
       }
     });
     try {
+      // A new connection from this page replaces any half-open connection
+      // left behind under the same authenticated session.
+      if (clientId !== null) {
+        for (const previous of connectionsByToken.get(token) || []) {
+          if (previous.kind === 'ws' && previous.clientId === clientId) previous.close();
+        }
+      }
       attach(session, connection);
     } catch (error) {
       console.error('Could not register chat socket', error.code || error.name);

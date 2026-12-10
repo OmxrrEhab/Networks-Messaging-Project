@@ -47,7 +47,7 @@ const fakeDelay = (fn) =>
   );
 
 /** Real HTTP request to the Node server. Throws an Error with the server's message. */
-async function http(method, path, body) {
+async function http(method, path, body, signal = AbortSignal.timeout(CONFIG.HTTP_TIMEOUT_MS)) {
   const res = await fetch(CONFIG.API_BASE + path, {
     method,
     headers: {
@@ -55,7 +55,7 @@ async function http(method, path, body) {
       ...(accountId && { 'X-Chat-User': accountId }),
     },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(8000),
+    signal,
   });
   let data = null;
   try {
@@ -88,14 +88,14 @@ export const api = {
     return http('GET', '/me');
   },
 
-  getUsers() {
+  getUsers(signal) {
     if (isMock()) return fakeDelay(() => mockBackend.listUsers());
-    return http('GET', '/users');
+    return http('GET', '/users', undefined, signal);
   },
 
-  getConversations() {
+  getConversations(signal) {
     if (isMock()) return fakeDelay(() => mockBackend.listConversations(token));
-    return http('GET', '/conversations');
+    return http('GET', '/conversations', undefined, signal);
   },
 
   getStats() {
@@ -124,8 +124,8 @@ export const api = {
   },
 
   /** Messages or receipt changes after the last fully applied sync snapshot. */
-  getMissedMessages(since) {
+  getMissedMessages(since, signal) {
     if (isMock()) return fakeDelay(() => mockBackend.getMissed(token, since));
-    return http('GET', `/messages/missed?since=${since || 0}`);
+    return http('GET', `/messages/missed?since=${since || 0}`, undefined, signal);
   },
 };

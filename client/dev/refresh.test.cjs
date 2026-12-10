@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { after, before, test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const { chromium, devices, webkit } = require('playwright-core');
 const { start } = require('../../server/src/server.js');
@@ -307,5 +308,354 @@ test(`${engine} refresh scopes chat restoration to the signed-in account and fal
   await online(page, 'ws');
   await page.getByText(/No chats yet/).waitFor();
   assert.equal(await chatInput(page).count(), 0);
+});
+
+async function instrumentWebSockets(page) {
+  await page.addInitScript(() => {
+    const BrowserWebSocket = window.WebSocket;
+    const readReadyState = Object.getOwnPropertyDescriptor(BrowserWebSocket.prototype, 'readyState').get;
+    const controls = { sockets: [], online: true, visibility: 'visible', holdNext: false, elapsedWhileSuspended: 0 };
+    window.wsTest = controls;
+    Object.defineProperty(navigator, 'onLine', { get: () => controls.online });
+    Object.defineProperty(document, 'visibilityState', { get: () => controls.visibility });
+    Object.defineProperty(document, 'hidden', { get: () => controls.visibility === 'hidden' });
+    const now = Date.now;
+    Date.now = () => now() + controls.elapsedWhileSuspended;
+    window.WebSocket = new Proxy(BrowserWebSocket, {
+      construct(target, args) {
+        const socket = new target(...args);
+        const record = {
+          socket, startedAt: performance.now(), held: controls.holdNext,
+          ignoreIncoming: false, ignoreOutgoing: false, ignoreClose: false, pings: 0,
+        };
+        controls.holdNext = false;
+        controls.sockets.push(record);
+        // The real server stays connected while the browser application sees a
+        // silent handshaking socket or an OPEN socket with no application data.
+        Object.defineProperty(socket, 'readyState', {
+          get: () => record.held ? BrowserWebSocket.CONNECTING : readReadyState.call(socket),
+        });
+        socket.addEventListener('open', (event) => {
+          if (record.held) event.stopImmediatePropagation();
+        });
+        socket.addEventListener('message', (event) => {
+          if (record.held || record.ignoreIncoming) event.stopImmediatePropagation();
+        });
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+          if (typeof data === 'string' && JSON.parse(data).type === 'ping') record.pings++;
+          if (!record.ignoreOutgoing) send(data);
+        };
+        const close = socket.close.bind(socket);
+        socket.close = (...args) => {
+          record.held = false;
+          if (!record.ignoreClose) close(...args);
+        };
+        return socket;
+      },
+    });
+  });
+}
+
+async function recoveryClient(t, suffix) {
+  const [owner, partner] = await Promise.all([
+    register('wsowner' + suffix, 'Recovery Owner ' + suffix),
+    register('wspeer' + suffix, 'Recovery Contact ' + suffix),
+  ]);
+  const conversation = await privateChat(partner, owner);
+  const { page } = await newClient(t, 'iPhone');
+  await instrumentWebSockets(page);
+  await signIn(page, owner.user.username);
+  await expectList(page, owner.user.displayName, partner.user.displayName);
+  return { page, owner, partner, conversation };
+}
+
+const attempts = (page) => page.evaluate(() => window.wsTest.sockets.map(({ startedAt }) => startedAt));
+const setNetwork = (page, enabled) => page.evaluate((enabled) => {
+  window.wsTest.online = enabled;
+  window.dispatchEvent(new Event(enabled ? 'online' : 'offline'));
+}, enabled);
+const clickSend = async (page, text) => {
+  await chatInput(page).fill(text);
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+};
+
+async function expectServerConnections(page, wsCount, sseCount = 0) {
+  await page.waitForFunction(async ({ wsCount, sseCount }) => {
+    const response = await fetch('/api/stats');
+    const { activeConnections } = await response.json();
+    return activeConnections?.ws === wsCount && activeConnections?.sse === sseCount;
+  }, { wsCount, sseCount }, { polling: 100, timeout: 5_000 });
+}
+
+for (const view of ['conversation', 'list']) {
+  test(`${engine} WebSocket recovery on Wi-Fi return keeps the ${view} open`, { timeout: 25_000 }, async (t) => {
+    const { page, owner, partner, conversation } = await recoveryClient(t, view);
+    if (view === 'conversation') await openChat(page, partner.user.displayName);
+    const before = (await attempts(page)).length;
+
+    // Suppress delivery without a close event. If a send reached the server
+    // just before the outage, retrying must preserve the original message ID.
+    await page.evaluate(() => {
+      window.wsTest.sockets.at(-1).ignoreIncoming = true;
+    });
+    const unacknowledged = 'Accepted before its acknowledgment could arrive';
+    if (view === 'conversation') {
+      await clickSend(page, unacknowledged);
+      await page.locator('.status-bar').getByText(/1 message waiting to send/).waitFor();
+      await page.waitForFunction(async ({ id, text }) => {
+        const response = await fetch(`/api/conversations/${id}/messages`);
+        const history = await response.json();
+        return history.some((message) => message.text === text);
+      }, { id: conversation.id, text: unacknowledged }, { polling: 100 });
+    }
+    await setNetwork(page, false);
+    await page.locator('.status-bar[data-status="offline"]').waitFor({ timeout: 3_000 });
+    for (const text of ['First missed message', 'Second missed message']) await send(partner, conversation.id, text);
+    if (view === 'conversation') {
+      await clickSend(page, 'Queued while disconnected');
+      await page.locator('.status-bar').getByText(/2 messages waiting to send/).waitFor();
+      assert.equal(await bubble(page, 'First missed message').count(), 0);
+    }
+
+    const resumedAt = performance.now();
+    if (view === 'list') {
+      // No online event reached the suspended app. The next check reads the
+      // browser's current network state and still replaces the socket.
+      await page.evaluate(() => { window.wsTest.online = true; });
+    } else {
+      await setNetwork(page, true);
+    }
+    await online(page, 'ws', 3_000);
+    t.diagnostic(`Online after the simulated network return in ${Math.round(performance.now() - resumedAt)} ms`);
+    assert.equal((await attempts(page)).length, before + 1);
+    if (view === 'conversation') {
+      await page.getByRole('heading', { name: partner.user.displayName }).waitFor();
+      await bubble(page, 'Second missed message').waitFor();
+      await page.locator('.bubble-row.mine').filter({ hasText: 'Queued while disconnected' }).getByLabel('Sent').waitFor();
+      assert.deepEqual(await page.locator('.bubble-row .text').allTextContents(), [
+        unacknowledged, 'First missed message', 'Second missed message', 'Queued while disconnected',
+      ]);
+      const history = await request(`conversations/${conversation.id}/messages`, { token: owner.token });
+      assert.equal(history.filter(({ text }) => text === unacknowledged).length, 1);
+      assert.equal(history.filter(({ text }) => text === 'Queued while disconnected').length, 1);
+    } else {
+      await expectList(page, owner.user.displayName, partner.user.displayName);
+      await chatRow(page, partner.user.displayName).getByText('Second missed message', { exact: true }).waitFor();
+    }
+    await expectServerConnections(page, 1);
+  });
+}
+
+test(`${engine} WebSocket recovery on foreground replaces a stale OPEN socket once`, { timeout: 35_000 }, async (t) => {
+  const { page, partner, conversation } = await recoveryClient(t, 'foreground');
+  await openChat(page, partner.user.displayName);
+  for (const event of ['visibilitychange', 'pageshow', 'focus', 'online']) {
+    const before = (await attempts(page)).length;
+    await page.evaluate((event) => {
+      const { sockets } = window.wsTest;
+      const current = sockets.at(-1);
+      current.ignoreIncoming = true;
+      current.ignoreOutgoing = true;
+      // On this restoration, the close also fails to reach the server. The
+      // replacement has to retire the previous socket using the same tab ID.
+      current.ignoreClose = event === 'pageshow';
+      // An online-only signal models a radio-path change the browser did not
+      // report as offline. Leave its online property true in that case.
+      if (event !== 'online') {
+        window.wsTest.visibility = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    }, event);
+    const missed = 'Missed before ' + event;
+    await send(partner, conversation.id, missed);
+    assert.equal(await bubble(page, missed).count(), 0);
+
+    const resumedAt = performance.now();
+    await page.evaluate((event) => {
+      window.wsTest.visibility = 'visible';
+      window.wsTest.online = true;
+      if (event === 'visibilitychange') document.dispatchEvent(new Event(event));
+      else if (event === 'pageshow') window.dispatchEvent(new PageTransitionEvent(event, { persisted: true }));
+      else window.dispatchEvent(new Event(event));
+    }, event);
+    await page.locator('.status-bar[data-status="connecting"]').waitFor({ timeout: 2_000 });
+    await page.evaluate(() => {
+      // iOS can emit several resume signals while the same attempt is in flight.
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await page.waitForFunction((before) => window.wsTest.sockets.length > before, before, { timeout: 3_000 });
+    await online(page, 'ws', 3_000);
+    t.diagnostic(`Online after simulated ${event} in ${Math.round(performance.now() - resumedAt)} ms`);
+    assert.equal((await attempts(page)).length, before + 1);
+    await bubble(page, missed).waitFor();
+    assert.equal(await bubble(page, missed).count(), 1);
+    await expectServerConnections(page, 1);
+  }
+  const before = (await attempts(page)).length;
+  const earlierPings = await page.evaluate(() => {
+    const pings = window.wsTest.sockets.at(-1).pings;
+    window.wsTest.visibility = 'hidden';
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.wsTest.visibility = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    return pings;
+  });
+  await page.waitForFunction((pings) => window.wsTest.sockets.at(-1).pings > pings, earlierPings);
+  await online(page, 'ws', 3_000);
+  assert.equal((await attempts(page)).length, before, 'A healthy foreground socket is reused');
+});
+
+test(`${engine} WebSocket recovery after an extended clock gap works without a lifecycle event`, { timeout: 20_000 }, async (t) => {
+  const { page, partner, conversation } = await recoveryClient(t, 'clockgap');
+  await openChat(page, partner.user.displayName);
+  const before = (await attempts(page)).length;
+  await page.evaluate(() => {
+    window.wsTest.sockets.at(-1).ignoreIncoming = true;
+    window.wsTest.sockets.at(-1).ignoreOutgoing = true;
+    window.wsTest.visibility = 'hidden';
+  });
+  const text = 'Missed during a simulated phone lock';
+  await send(partner, conversation.id, text);
+  assert.equal(await bubble(page, text).count(), 0);
+  // The first JavaScript check after a suspended event loop sees an elapsed
+  // wall-clock gap even if the browser supplies no visible lifecycle event.
+  await page.evaluate(() => {
+    window.wsTest.elapsedWhileSuspended = 60_000;
+    window.wsTest.visibility = 'visible';
+  });
+  await page.waitForFunction((before) => window.wsTest.sockets.length > before, before, { timeout: 3_000 });
+  await online(page, 'ws', 3_000);
+  assert.equal((await attempts(page)).length, before + 1);
+  await bubble(page, text).waitFor();
+  await expectServerConnections(page, 1);
+});
+
+test(`${engine} WebSocket recovery bounds a stalled handshake and ignores callbacks from its retired socket`, { timeout: 25_000 }, async (t) => {
+  const { page, owner, partner } = await recoveryClient(t, 'handshake');
+  const before = (await attempts(page)).length;
+  await setNetwork(page, false);
+  await page.locator('.status-bar[data-status="offline"]').waitFor({ timeout: 3_000 });
+  await page.evaluate(() => { window.wsTest.holdNext = true; });
+  await setNetwork(page, true);
+  await page.locator('.status-bar[data-status="connecting"]').waitFor({ timeout: 3_000 });
+  assert.equal((await attempts(page)).length, before + 1);
+  await online(page, 'ws', 12_000);
+  assert.equal((await attempts(page)).length, before + 2);
+  await page.evaluate((before) => {
+    window.wsTest.sockets[before].socket.dispatchEvent(new CloseEvent('close', { code: 4001 }));
+  }, before);
+  await expectList(page, owner.user.displayName, partner.user.displayName);
+  await online(page, 'ws');
+  await expectServerConnections(page, 1);
+});
+
+test(`${engine} WebSocket recovery remains single after repeated interruptions and stops on protocol switch`, { timeout: 25_000 }, async (t) => {
+  const { page, owner, partner } = await recoveryClient(t, 'switch');
+  const before = (await attempts(page)).length;
+  for (let i = 0; i < 3; i++) {
+    await setNetwork(page, false);
+    await page.locator('.status-bar[data-status="offline"]').waitFor({ timeout: 3_000 });
+    await setNetwork(page, true);
+    await online(page, 'ws', 3_000);
+    assert.equal((await attempts(page)).length, before + i + 1);
+  }
+
+  await setNetwork(page, false);
+  await page.evaluate(() => { window.wsTest.holdNext = true; });
+  await setNetwork(page, true);
+  await page.locator('.status-bar[data-status="connecting"]').waitFor({ timeout: 3_000 });
+  await selectSse(page);
+  await expectServerConnections(page, 0, 1);
+  // Wait out the retired handshake's watchdog and its first retry slot.
+  await delay(5_000);
+  assert.equal((await attempts(page)).length, before + 4);
+  await expectList(page, owner.user.displayName, partner.user.displayName);
+  await online(page, 'sse');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Messaging protocol' }).selectOption('ws');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await online(page, 'ws', 3_000);
+  assert.equal((await attempts(page)).length, before + 5);
+  await expectServerConnections(page, 1);
+});
+
+test(`${engine} WebSocket recovery replaces a stalled replay and flushes the outbox promptly`, { timeout: 25_000 }, async (t) => {
+  const { page, partner, conversation } = await recoveryClient(t, 'replay');
+  await openChat(page, partner.user.displayName);
+  await setNetwork(page, false);
+  await page.locator('.status-bar[data-status="offline"]').waitFor({ timeout: 3_000 });
+  const first = 'Missed before the first reconnect';
+  const queued = 'Queued before the first reconnect';
+  const second = 'Missed before the second reconnect';
+  await send(partner, conversation.id, first);
+  await clickSend(page, queued);
+  const firstSnapshot = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let blocked = false;
+  void firstSnapshot.promise.catch(() => {});
+  await page.route((url) => url.pathname === '/api/messages/missed', async (route) => {
+    if (blocked) return route.continue();
+    blocked = true;
+    try {
+      const response = await route.fetch();
+      firstSnapshot.resolve(await response.json());
+      await release.promise;
+      await route.fulfill({ response });
+    } catch (error) {
+      // The second recovery may abort this captured browser request.
+      firstSnapshot.reject(error);
+    }
+  });
+  try {
+    await setNetwork(page, true);
+    await online(page, 'ws', 3_000);
+    const snapshot = await Promise.race([
+      firstSnapshot.promise,
+      delay(3_000, null, { ref: false }),
+    ]);
+    assert.ok(snapshot?.some(({ text }) => text === first), 'The first replay holds an actual snapshot');
+    await page.locator('.bubble-row.mine').filter({ hasText: queued }).getByLabel('Sent').waitFor({ timeout: 3_000 });
+    assert.equal(await bubble(page, first).count(), 0, 'The queue sent while the first replay was held');
+
+    await setNetwork(page, false);
+    await send(partner, conversation.id, second);
+    await setNetwork(page, true);
+    await online(page, 'ws', 3_000);
+    await bubble(page, second).waitFor({ timeout: 3_000 });
+    assert.deepEqual(await page.locator('.bubble-row .text').allTextContents(), [first, queued, second]);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+  await expectServerConnections(page, 1);
+});
+
+test(`${engine} WebSocket recovery backs off during a server outage and delivers the queue after restart`, { timeout: 25_000 }, async (t) => {
+  const { page, owner, partner, conversation } = await recoveryClient(t, 'restart');
+  await openChat(page, partner.user.displayName);
+  const before = (await attempts(page)).length;
+  const port = server.address.port;
+  await server.stop();
+  await page.locator('.status-bar[data-status="offline"]').waitFor({ timeout: 3_000 });
+  await clickSend(page, 'Queued during server restart');
+  await page.locator('.status-bar').getByText(/1 message waiting to send/).waitFor();
+  try {
+    await page.waitForFunction((before) => window.wsTest.sockets.length >= before + 2, before, { timeout: 8_000 });
+    const started = await attempts(page);
+    assert.ok(started[before + 1] - started[before] >= 800, 'Retry attempts spread out during a real server outage');
+  } finally {
+    process.env.PORT = String(port);
+    server = await start();
+  }
+
+  await online(page, 'ws', 10_000);
+  await page.locator('.bubble-row.mine').filter({ hasText: 'Queued during server restart' }).getByLabel('Sent').waitFor();
+  await page.getByRole('heading', { name: partner.user.displayName }).waitFor();
+  const messages = await request(`conversations/${conversation.id}/messages`, { token: owner.token });
+  assert.equal(messages.filter(({ text }) => text === 'Queued during server restart').length, 1);
+  await expectServerConnections(page, 1);
 });
 

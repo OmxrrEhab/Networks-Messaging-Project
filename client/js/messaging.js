@@ -108,6 +108,7 @@ export function stopMessaging() {
   document.removeEventListener('visibilitychange', onVisibilityChange);
   unsubscribeStore?.();
   unsubscribeStore = null;
+  session?.syncing?.controller.abort();
   session = null;
   forgetAllPlayers();
   e2e.clearCache();
@@ -124,12 +125,17 @@ function connect(protocol) {
   const t = createTransport(protocol, getToken(), current.userId);
   transport = t;
   t.protocol = protocol;
+  const liveWebSocket = protocol === 'ws' && CONFIG.MODE === 'live';
+  let connectedBefore = false;
   t.onStatus = (status) => {
     if (transport !== t) return; // an old transport we replaced
     setConnection(status, t.label);
     if (status === 'online') {
-      if (current.syncing === t) current.syncAgain = true;
+      if (connectedBefore && liveWebSocket) synchronize(t, { restart: true });
+      else if (current.syncing?.transport === t) current.syncAgain = true;
       else synchronize(t);
+      connectedBefore = true;
+      if (liveWebSocket) flushOutbox();
     }
   };
   t.onFrame = (frame) => {
@@ -140,7 +146,7 @@ function connect(protocol) {
   t.connect();
   // Listing conversations and loading history can still work over HTTP if
   // the selected live transport is slow to open or temporarily unavailable.
-  if (!current.synced && current.syncing !== t) synchronize(t);
+  if (!current.synced) synchronize(t);
 }
 
 /** Phone screen turned back on → try to reconnect immediately. */
@@ -153,25 +159,30 @@ function onVisibilityChange() {
 
 /* ---------------- reconnect: catch up ---------------- */
 
-async function synchronize(t) {
+async function synchronize(t, { restart = false } = {}) {
   const current = session;
-  if (!current || current.syncing === t) return;
-  const isCurrent = () => session === current && transport === t;
-  current.syncing = t;
+  if (!current || (!restart && current.syncing?.transport === t)) return;
+  current.syncing?.controller.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const timeout = setTimeout(() => controller.abort(), CONFIG.HTTP_TIMEOUT_MS);
+  const sync = { transport: t, controller };
+  const isCurrent = () => session === current && transport === t && current.syncing === sync;
+  current.syncing = sync;
   current.syncAgain = false;
   try {
     // Apply each response as it becomes available so a slow directory or
     // history request cannot hold up the rest of startup.
     const requests = [
-      api.getConversations().then((conversations) => {
+      api.getConversations(signal).then((conversations) => {
         if (!isCurrent()) return;
         setConversations(conversations);
         current.onConversationsLoaded(conversations);
       }),
-      api.getUsers().then((users) => {
+      api.getUsers(signal).then((users) => {
         if (isCurrent()) setUsers(users);
       }),
-      api.getMissedMessages(current.cursor).then((missed) => {
+      api.getMissedMessages(current.cursor, signal).then((missed) => {
         if (!isCurrent()) return;
         // Live pushes and ACKs may overtake this request. Only a fully applied
         // history snapshot can advance the cursor past an offline gap.
@@ -191,7 +202,8 @@ async function synchronize(t) {
     current.needsSync = errors.length > 0 || current.syncAgain;
     if (errors.length) console.warn('Could not synchronize chats:', errors[0].message);
   } finally {
-    if (current.syncing === t) current.syncing = null;
+    clearTimeout(timeout);
+    if (current.syncing === sync) current.syncing = null;
   }
   if (current.syncAgain && t.status === 'online') synchronize(t);
   flushOutbox();

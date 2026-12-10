@@ -37,6 +37,7 @@ export const CONFIG = {
 
   // How long to wait for the server's "ack" before we resend a message.
   ACK_TIMEOUT_MS: 5000,
+  HTTP_TIMEOUT_MS: 8000,
 
   // Reconnect back-off (WebSocket). Starts at MIN, doubles up to MAX.
   RECONNECT_MIN_MS: 500,
