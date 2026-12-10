@@ -30,13 +30,13 @@ export function subscribe(fn) {
   return () => listeners.delete(fn);
 }
 
-// Many changes can happen at once (e.g. 50 missed messages);
-// we redraw only once per animation frame.
+// Apply a batch of changes in one turn. Network updates and their listeners
+// must still run when the browser defers animation frames during a reload.
 let scheduled = false;
 export function notify() {
   if (scheduled) return;
   scheduled = true;
-  requestAnimationFrame(() => {
+  queueMicrotask(() => {
     scheduled = false;
     listeners.forEach((fn) => fn(state));
   });
@@ -81,6 +81,14 @@ export function upsertConversation(conv) {
 
 export function setConversations(list) {
   list.forEach(upsertConversation);
+}
+
+export function removeConversation(id) {
+  state.conversations.delete(id);
+  state.messages.delete(id);
+  state.unread.delete(id);
+  state.pins.delete(id);
+  notify();
 }
 
 /** Pin (pinnedAt = ms) or unpin (null) a chat on this phone's screen. */
@@ -234,6 +242,7 @@ export function clearAll() {
   state.p2p.clear();
   state.pins.clear();
   state.activeConversationId = null;
+  state.connection = { status: 'offline', label: '' };
   state.outboxCount = 0;
   notify();
 }

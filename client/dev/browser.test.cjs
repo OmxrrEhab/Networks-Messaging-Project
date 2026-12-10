@@ -157,19 +157,22 @@ test('live phone-width browser flow with WS, SSE, replay, groups, encryption, vo
   await send(alice, 'browser missed before reconnect');
   await alice.locator('.bubble-row.mine').filter({ hasText: 'browser missed before reconnect' }).getByLabel('Sent').waitFor();
   const release = Promise.withResolvers();
-  const usersRequested = Promise.withResolvers();
-  await bob.route('**/api/users', async (route) => {
-    usersRequested.resolve();
+  const missedSnapshot = Promise.withResolvers();
+  await bob.route((url) => url.pathname === '/api/messages/missed', async (route) => {
+    const response = await route.fetch();
+    missedSnapshot.resolve(response);
     await release.promise;
-    await route.continue();
+    await route.fulfill({ response });
   });
   try {
     await bobContext.setOffline(false);
     await online(bob, 'WebSocket');
-    await Promise.race([usersRequested.promise, new Promise((_, reject) => {
-      const timer = setTimeout(() => reject(new Error('Reconnect did not request users')), 10_000);
+    const snapshot = await Promise.race([missedSnapshot.promise, new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('Reconnect did not request missed messages')), 10_000);
       timer.unref();
     })]);
+    assert.ok(snapshot.ok());
+    assert.ok((await snapshot.json()).some((message) => message.text === 'browser missed before reconnect'));
     await send(alice, 'browser live message overtakes sync');
     await bubble(bob, 'browser live message overtakes sync').waitFor();
   } finally {
@@ -179,7 +182,7 @@ test('live phone-width browser flow with WS, SSE, replay, groups, encryption, vo
   await bubble(alice, 'browser queued while disconnected').waitFor();
   assert.equal(await bubble(bob, 'browser missed before reconnect').count(), 1);
   assert.equal(await bubble(bob, 'browser live message overtakes sync').count(), 1);
-  await bob.unroute('**/api/users');
+  await bob.unrouteAll({ behavior: 'wait' });
 
   await closeChat(alice);
   await closeChat(bob);
@@ -246,7 +249,7 @@ test('live phone-width browser flow with WS, SSE, replay, groups, encryption, vo
 
   await bob.reload();
   await online(bob, 'WebSocket');
-  await openChat(bob, 'Alice');
+  await bob.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
   await bubble(bob, directMessage).waitFor();
 
   const { page: secondBob } = await newClient();

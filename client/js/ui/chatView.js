@@ -18,9 +18,13 @@ import { e2e } from '../e2e.js';
 import { sendText, sendVoice, setChatPinned } from '../messaging.js';
 import { canRecord, secureUrl, startRecording, formatDuration, voicePlayer, forgetAllPlayers, MAX_VOICE_MS } from '../voice.js';
 
-export function createChatView({ onBack }) {
+export function createChatView({ onBack, onUnavailable }) {
   let conversationId = null;
   let lastRenderedCount = 0;
+  let lastRenderedMessageId = null;
+  let scrollKey = null;
+  let pendingScroll = null;
+  let loadingHistory = false;
   // Every redraw rebuilds the bubbles, so a plain CSS animation would replay on
   // ALL of them. We remember WHEN each message first appeared: only new ones get
   // the fade (.enter), and a redraw in the middle of it (e.g. the ack arriving
@@ -32,6 +36,9 @@ export function createChatView({ onBack }) {
 
   const header = h('header', { class: 'panel-header chat-header' });
   const list = h('div', { class: 'messages', role: 'log', 'aria-live': 'polite' });
+  const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  list.addEventListener('scroll', rememberScroll, { passive: true });
+  window.addEventListener('pagehide', rememberScroll);
   const input = h('textarea', {
     rows: 1,
     placeholder: 'Message',
@@ -154,35 +161,64 @@ export function createChatView({ onBack }) {
     });
   }
 
+  function rememberScroll() {
+    if (!scrollKey || pendingScroll !== null || !list.clientHeight) return;
+    try {
+      if (nearBottom()) sessionStorage.removeItem(scrollKey);
+      else sessionStorage.setItem(scrollKey, String(Math.max(0, list.scrollTop)));
+    } catch { /* scroll restoration is optional when storage is unavailable */ }
+  }
+
   /** Open a chat: draw it and load its history from the server. */
-  async function show(id) {
+  async function show(id, { restoreScroll = false } = {}) {
     hide();
     conversationId = id;
     const user = state.me;
+    const version = opening;
+    scrollKey = `chat_scroll:${user.id}:${id}`;
+    if (restoreScroll) {
+      try {
+        const saved = sessionStorage.getItem(scrollKey);
+        if (saved !== null && Number.isFinite(Number(saved))) pendingScroll = Math.max(0, Number(saved));
+      } catch { /* stay at the latest message */ }
+    }
+    loadingHistory = true;
     lastRenderedCount = 0;
+    lastRenderedMessageId = null;
     firstSeen = new Map();
     openedAt = Date.now(); // the history appears with the chat's own fade, not bubble by bubble
     fadeIn(list);
     input.value = '';
     showSendOrMic();
     update();
-    if (window.matchMedia('(min-width: 800px)').matches) input.focus();
+    if (!restoreScroll && window.matchMedia('(min-width: 800px)').matches) input.focus({ preventScroll: true });
     try {
       const history = await api.getMessages(id);
-      if (state.me !== user) return;
+      if (state.me !== user || opening !== version) return;
       history.forEach((m) => addMessage({ ...m, status: 'sent', via: undefined }));
     } catch (err) {
-      if (state.me === user && conversationId === id && state.connection.status === 'online') {
+      if (state.me !== user || opening !== version) return;
+      if (err.status === 403 || err.status === 404) onUnavailable(id);
+      else if (state.connection.status === 'online') {
         toast(`Could not load history: ${err.message}`);
+      }
+    } finally {
+      if (opening === version) {
+        loadingHistory = false;
+        if (pendingScroll !== null) notify();
       }
     }
   }
 
   function hide() {
+    rememberScroll();
     opening++;
     stopVoice(false);
     forgetAllPlayers();
     conversationId = null;
+    scrollKey = null;
+    pendingScroll = null;
+    loadingHistory = false;
   }
 
   /* ---------- header ---------- */
@@ -295,8 +331,10 @@ export function createChatView({ onBack }) {
   function renderMessages(conv) {
     const msgs = messagesOf(conv.id);
     // Stay at the bottom if we were at the bottom (or it's a new message from me).
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
-    const iSentNew = msgs.length > lastRenderedCount && msgs[msgs.length - 1]?.senderId === state.me.id;
+    const wasNearBottom = nearBottom();
+    const previousTop = list.scrollTop;
+    const lastMessage = msgs.at(-1);
+    const iSentNew = msgs.length > lastRenderedCount && lastMessage?.messageId !== lastRenderedMessageId && lastMessage?.senderId === state.me.id;
 
     if (msgs.length === 0) {
       replaceChildren(list, h('div', { class: 'empty' }, 'No messages yet. Say hi 👋'));
@@ -314,8 +352,18 @@ export function createChatView({ onBack }) {
       replaceChildren(list, nodes);
     }
 
-    if (nearBottom || iSentNew || lastRenderedCount === 0) list.scrollTop = list.scrollHeight;
+    if (pendingScroll !== null) {
+      if (!loadingHistory) {
+        list.scrollTop = pendingScroll;
+        pendingScroll = null;
+      }
+    } else if (wasNearBottom || iSentNew || lastRenderedCount === 0) {
+      list.scrollTop = list.scrollHeight;
+    } else {
+      list.scrollTop = previousTop;
+    }
     lastRenderedCount = msgs.length;
+    lastRenderedMessageId = lastMessage?.messageId;
   }
 
   function update() {

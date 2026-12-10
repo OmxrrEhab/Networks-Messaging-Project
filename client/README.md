@@ -41,4 +41,13 @@ npm.cmd test --prefix client/dev
 
 For an existing Chrome or Chromium install, set `BROWSER_EXECUTABLE` to its absolute executable path and skip the Playwright browser download. The test starts and stops the production server on a temporary loopback port and database. It uses isolated phone-width browser profiles and Chromium’s synthetic microphone. Set `BROWSER_COMPARE_SAMPLES` to an integer from 1 to 100 to change the number of measured rounds per variant.
 
+The refresh suite uses desktop and iPhone browser profiles and verifies both WebSocket and HTTP POST + SSE. It covers session and conversation restoration, message delivery on the chat list, history and scroll restoration, and access changes. Run it in Chromium with `npm.cmd run test:refresh --prefix client/dev`, or use Playwright WebKit on Windows:
+
+```powershell
+npm.cmd exec --prefix client/dev -- playwright-core install webkit
+$env:BROWSER_ENGINE = 'webkit'
+npm.cmd run test:refresh --prefix client/dev
+Remove-Item Env:BROWSER_ENGINE
+```
+
 The browser mock is available through `/?mock=1` or by serving the client folder independently with a static development server. It uses named sample accounts such as `ali` and `sara`, each with password `1234`. Playwright starts the main server and exercises its actual SQLite and network paths.

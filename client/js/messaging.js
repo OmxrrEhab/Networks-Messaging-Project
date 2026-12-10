@@ -68,14 +68,14 @@ export function simulateDrop(seconds) {
 
 /* ---------------- start / stop ---------------- */
 
-export function startMessaging(onSessionExpired) {
+export function startMessaging({ onSessionExpired, onConversationsLoaded }) {
   const userId = state.me.id;
   const queue = messageStorage('outbox', userId);
   const directLog = messageStorage('p2p_log', userId);
   const outbox = queue.list().filter((message) => message.senderId === userId);
   session = {
     userId, queue, directLog, outbox, cursor: 0, synced: false, receiptsInFlight: new Set(),
-    retrying: new Set(outbox.map((message) => message.messageId)), onSessionExpired,
+    retrying: new Set(outbox.map((message) => message.messageId)), onSessionExpired, onConversationsLoaded,
   };
   directLog.list().forEach((message) => addMessage(message));
   outbox.forEach((message) => addMessage({ ...message, status: 'pending' }));
@@ -92,7 +92,7 @@ export function startMessaging(onSessionExpired) {
     flushOutbox();
     sendDueReceipts();
     maybeConnectP2p();
-    if (session?.needsSync && transport?.status === 'online') onOnline(transport);
+    if (session?.needsSync && transport) synchronize(transport);
   }, RETRY_EVERY_MS);
   document.addEventListener('visibilitychange', onVisibilityChange);
   // Any change (new message, chat opened, ...) may mean a receipt is due,
@@ -118,18 +118,18 @@ export function stopMessaging() {
 }
 
 function connect(protocol) {
-  if (!session) return;
+  const current = session;
+  if (!current) return;
   transport?.disconnect();
-  const t = createTransport(protocol, getToken(), session.userId);
+  const t = createTransport(protocol, getToken(), current.userId);
   transport = t;
   t.protocol = protocol;
   t.onStatus = (status) => {
     if (transport !== t) return; // an old transport we replaced
     setConnection(status, t.label);
     if (status === 'online') {
-      session.needsSync = true;
-      if (session.syncing === t) session.syncAgain = true;
-      else onOnline(t);
+      if (current.syncing === t) current.syncAgain = true;
+      else synchronize(t);
     }
   };
   t.onFrame = (frame) => {
@@ -138,6 +138,9 @@ function connect(protocol) {
     else handleFrame(frame);
   };
   t.connect();
+  // Listing conversations and loading history can still work over HTTP if
+  // the selected live transport is slow to open or temporarily unavailable.
+  if (!current.synced && current.syncing !== t) synchronize(t);
 }
 
 /** Phone screen turned back on → try to reconnect immediately. */
@@ -150,39 +153,47 @@ function onVisibilityChange() {
 
 /* ---------------- reconnect: catch up ---------------- */
 
-async function onOnline(t) {
+async function synchronize(t) {
   const current = session;
   if (!current || current.syncing === t) return;
+  const isCurrent = () => session === current && transport === t;
   current.syncing = t;
+  current.syncAgain = false;
   try {
-    // We may have been added to a new group while offline,
-    // and people came and went (online / last seen) while we were away.
-    const [conversations, users, missed] = await Promise.all([
-      api.getConversations(), api.getUsers(), api.getMissedMessages(current.cursor),
-    ]);
-    if (transport !== t) return;
-    setConversations(conversations);
-    setUsers(users);
-    // Live pushes and ACKs may overtake this request. Only a fully applied
-    // history snapshot can advance the cursor past an offline gap.
-    for (const msg of missed) {
-      acceptServerMessage(msg, current.synced);
-      current.cursor = Math.max(current.cursor, msg.serverTime || 0, msg.receiptTime || 0);
-    }
-    current.synced = true;
-    current.needsSync = Boolean(current.syncAgain);
-  } catch (err) {
-    if (transport !== t) return;
-    if (err.status === 401) return current.onSessionExpired();
-    current.needsSync = true;
-    console.warn('Could not synchronize chats:', err.message);
+    // Apply each response as it becomes available so a slow directory or
+    // history request cannot hold up the rest of startup.
+    const requests = [
+      api.getConversations().then((conversations) => {
+        if (!isCurrent()) return;
+        setConversations(conversations);
+        current.onConversationsLoaded(conversations);
+      }),
+      api.getUsers().then((users) => {
+        if (isCurrent()) setUsers(users);
+      }),
+      api.getMissedMessages(current.cursor).then((missed) => {
+        if (!isCurrent()) return;
+        // Live pushes and ACKs may overtake this request. Only a fully applied
+        // history snapshot can advance the cursor past an offline gap.
+        for (const msg of missed) {
+          acceptServerMessage(msg, current.synced);
+          current.cursor = Math.max(current.cursor, msg.serverTime || 0, msg.receiptTime || 0);
+        }
+        current.synced = true;
+      }),
+    ];
+    const results = await Promise.allSettled(requests.map((request) => request.catch((error) => {
+      if (error.status === 401 && isCurrent()) current.onSessionExpired();
+      throw error;
+    })));
+    if (!isCurrent()) return;
+    const errors = results.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
+    current.needsSync = errors.length > 0 || current.syncAgain;
+    if (errors.length) console.warn('Could not synchronize chats:', errors[0].message);
   } finally {
     if (current.syncing === t) current.syncing = null;
   }
-  if (current.syncAgain && transport === t && t.status === 'online') {
-    current.syncAgain = false;
-    onOnline(t);
-  }
+  if (current.syncAgain && t.status === 'online') synchronize(t);
   flushOutbox();
   sendDueReceipts();
 }

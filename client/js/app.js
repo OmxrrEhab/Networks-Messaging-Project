@@ -12,7 +12,7 @@
 
 import { CONFIG } from './config.js';
 import { api, getToken, setSession } from './api.js';
-import { state, subscribe, setMe, setUsers, setConversations, openConversation, clearAll } from './store.js';
+import { state, subscribe, setMe, openConversation, removeConversation, clearAll } from './store.js';
 import { startMessaging, stopMessaging } from './messaging.js';
 import { h, replaceChildren, fadeIn, toast } from './ui/dom.js';
 import { renderAuth } from './ui/authView.js';
@@ -56,15 +56,26 @@ const views = {
 const chatView = createChatView({
   // Use the browser's history so the phone's own Back button works the same way.
   onBack: () => (history.state?.chat ? history.back() : closeChat()),
+  onUnavailable: (id) => {
+    removeConversation(id);
+    returnToList();
+  },
 });
 const emptyMain = h('div', { class: 'empty-main' }, h('div', { class: 'logo' }, '💬'), h('p', {}, 'Pick a chat to start messaging'));
 
 let currentPanel = 'list';
+let pendingChat = null;
+let conversationsLoaded = false;
+let measureStartup = false;
 const AUTH_CHANGE_KEY = 'chat_auth_changed';
 
 /* ---------- navigation ---------- */
 
 function showPanel(name) {
+  if (name !== 'list' && pendingChat) {
+    pendingChat = null;
+    history.replaceState(null, '');
+  }
   views[currentPanel].exit?.();
   currentPanel = name;
   replaceChildren(sidebar, views[name].el);
@@ -74,17 +85,19 @@ function showPanel(name) {
   document.body.dataset.screen = 'side';
 }
 
-function openChat(conversationId, { fromHistory = false } = {}) {
+function openChat(conversationId, { restoring = false } = {}) {
   if (!state.conversations.has(conversationId)) return;
-  openConversation(conversationId); // also clears its unread count
-  replaceChildren(main, chatView.el);
-  fadeIn(chatView.el);
-  chatView.show(conversationId);
-  document.body.dataset.screen = 'chat';
-  if (!fromHistory) {
-    if (history.state?.chat) history.replaceState({ chat: conversationId }, '');
-    else history.pushState({ chat: conversationId }, '');
+  pendingChat = null;
+  if (!restoring) {
+    const entry = { chat: conversationId, userId: state.me.id };
+    if (history.state?.chat) history.replaceState(entry, '');
+    else history.pushState(entry, '');
   }
+  openConversation(conversationId); // also clears its unread count
+  if (main.firstElementChild !== chatView.el) replaceChildren(main, chatView.el);
+  document.body.dataset.screen = 'chat';
+  fadeIn(chatView.el);
+  chatView.show(conversationId, { restoreScroll: restoring });
 }
 
 function closeChat() {
@@ -95,10 +108,28 @@ function closeChat() {
   document.body.dataset.screen = 'side';
 }
 
-window.addEventListener('popstate', (event) => {
-  if (event.state?.chat && state.conversations.has(event.state.chat)) openChat(event.state.chat, { fromHistory: true });
-  else closeChat();
-});
+function returnToList() {
+  pendingChat = null;
+  if (history.state?.chat) history.replaceState(null, '');
+  if (currentPanel !== 'list') showPanel('list');
+  closeChat();
+}
+
+function restoreEntry(entry) {
+  if (!state.me) return;
+  const conversationId = entry?.userId === state.me.id ? entry.chat : null;
+  if (!conversationId) return returnToList();
+  if (!conversationsLoaded) {
+    pendingChat = conversationId;
+    closeChat();
+  } else if (state.conversations.has(conversationId)) {
+    openChat(conversationId, { restoring: true });
+  } else {
+    returnToList();
+  }
+}
+
+window.addEventListener('popstate', (event) => restoreEntry(event.state));
 
 /* ---------- redraw on every change ---------- */
 
@@ -107,6 +138,10 @@ subscribe((s) => {
   views[currentPanel].update(s);
   if (s.activeConversationId) chatView.update(s);
   document.title = totalUnread(s) ? `(${totalUnread(s)}) LAN Chat` : 'LAN Chat';
+  if (measureStartup && conversationsLoaded && s.users.has(s.me?.id)) {
+    measureStartup = false;
+    metrics.recordStartup(performance.now());
+  }
 });
 
 const totalUnread = (s) => [...s.unread.values()].reduce((a, b) => a + b, 0);
@@ -124,29 +159,33 @@ function showAuth() {
   } });
 }
 
-async function enterApp(user, { fromSavedLogin = false } = {}) {
+function enterApp(user, { fromSavedLogin = false } = {}) {
+  conversationsLoaded = false;
+  measureStartup = fromSavedLogin;
   setMe(user);
   authRoot.hidden = true;
   appRoot.hidden = false;
   fadeIn(appRoot);
   showPanel('list');
-  closeChat();
-  try {
-    const [users, conversations] = await Promise.all([api.getUsers(), api.getConversations()]);
-    if (state.me !== user) return;
-    setUsers(users);
-    setConversations(conversations);
-    // page start (incl. downloading HTML/JS over Wi-Fi) → chat list ready; compare with mobile/.
-    // Only when opened with a saved login, so time spent typing a password doesn't count.
-    if (fromSavedLogin) metrics.recordStartup(performance.now());
-  } catch (err) {
-    console.warn('Could not load users/chats yet:', err); // they reload when we connect
-  }
-  if (state.me === user) startMessaging(endSession);
+  if (fromSavedLogin) restoreEntry(history.state);
+  else returnToList();
+
+  startMessaging({
+    onSessionExpired: endSession,
+    onConversationsLoaded(conversations) {
+      conversationsLoaded = true;
+      if (!pendingChat) return;
+      // Check the server's list, since local logs may outlive access to a chat.
+      if (conversations.some(({ id }) => id === pendingChat)) openChat(pendingChat, { restoring: true });
+      else returnToList();
+    },
+  });
 }
 
 function endSession() {
   stopMessaging();
+  pendingChat = null;
+  measureStartup = false;
   views[currentPanel].exit?.();
   closeChat();
   history.replaceState(null, '');

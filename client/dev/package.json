@@ -2,9 +2,10 @@
   "name": "networks-browser-tests",
   "version": "1.0.0",
   "private": true,
-  "description": "Chromium integration tests for the LAN Chat browser client",
+  "description": "Browser integration tests for the LAN Chat client",
   "scripts": {
-    "test": "node --test browser.test.cjs"
+    "test": "node --test *.test.cjs",
+    "test:refresh": "node --test refresh.test.cjs"
   },
   "devDependencies": {
     "playwright-core": "1.65.2"
