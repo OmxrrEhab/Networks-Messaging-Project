@@ -2,7 +2,7 @@
  * metrics.js — numbers for the "Performance Evaluation" part of the report.
  *
  * What we measure on the phone:
- *   1. Round-trip time (RTT): from pressing Send until the server's ack
+ *   1. Round-trip time (RTT): from the first online dispatch until an ack
  *      arrives. Grouped by protocol (WebSocket vs SSE), by encrypted vs
  *      plain, and by private vs group chat.
  *   2. Encryption / decryption time in milliseconds.
@@ -14,7 +14,7 @@
  * Settings → "Download CSV" exports every sample for Excel/graphs.
  */
 
-const KEY = 'chat_metrics_v1';
+const KEY = 'chat_metrics_v2';
 const MAX_SAMPLES = 2000;
 
 function load() {
@@ -26,13 +26,17 @@ function load() {
 }
 
 let data = load();
-const save = () => localStorage.setItem(KEY, JSON.stringify(data));
+const save = () => {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(data));
+  } catch { /* keep collecting measurements in memory */ }
+};
 
 function summary(values) {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const avg = values.reduce((a, b) => a + b, 0) / values.length;
-  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+  const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
   return { count: values.length, avg, min: sorted[0], max: sorted[sorted.length - 1], p95 };
 }
 

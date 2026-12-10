@@ -1,306 +1,402 @@
-/**
- * connection.js — the native app's messaging "brain" (WebSocket, Protocol 1).
- *
- * Same behaviour as the web app's messaging.js, written for React Native:
- *   - one WebSocket to ws://<server>/ws?token=…, reconnect with back-off 0.5 s → 8 s
- *   - OUTBOX: a message stays saved on the phone until the server acks it
- *     → no loss when the Wi-Fi drops, even if the app is closed
- *   - same messageId on every resend → the server never stores it twice
- *   - every time we are online again: reload chats + users, fetch missed messages
- *   - receipts: 'delivered' for everything that reached this phone,
- *     'read' for the chat that is open while the app is in the foreground
- *   - presence frames → "online" / "last seen"
- */
+﻿/** Native WebSocket session, durable outbox, and catch-up after a disconnect. */
 
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { api, getBaseUrl, getToken } from './api';
-import { recordRtt } from './metrics';
+import { randomUUID } from 'expo-crypto';
+import { api, getBaseUrl, getToken } from './api.js';
+import { recordRtt } from './metrics.js';
+import { encryptContent } from './secrets.js';
 import {
   state, subscribe, notify, addMessage, applyReceipt, setUsers, setPresence,
   upsertConversation, setConnection, setOutboxCount, setPinLocal,
-} from './store';
+} from './store.js';
 
 const ACK_TIMEOUT_MS = 5000;
-const RETRY_EVERY_MS = 3000;
+const MAINTENANCE_MS = 3000;
+const MAX_RECEIPT_IDS = 1000;
+const MAX_TEXT = 20_000;
+const MAX_VOICE = 1500 * 1024;
 
-let socket = null;
-let stopped = true;
-let retryDelay = 500;
-let reconnectTimer = null;
-let flushTimer = null;
-let outbox = [];
-let flushing = false;
-let appActive = AppState.currentState === 'active';
-const waitingAcks = new Map(); // messageId → { resolve, reject, timer }
-const receiptsInFlight = new Set();
-let unsubscribers = [];
+let current = null;
 
-const outboxKey = () => `outbox_${state.me?.id}`;
-
-/* ---------------- start / stop ---------------- */
-
-export async function startConnection() {
-  stopped = false;
-  try {
-    outbox = JSON.parse(await AsyncStorage.getItem(outboxKey())) || [];
-  } catch {
-    outbox = [];
-  }
-  outbox.forEach((m) => addMessage({ ...m, status: 'pending' }));
-  setOutboxCount(outbox.length);
-
-  const appState = AppState.addEventListener('change', (s) => {
-    appActive = s === 'active';
-    if (appActive && !socket) connect(); // back from background → reconnect now
-    notify(); // may make messages "read"
+export async function startConnection(onExpired) {
+  stopConnection();
+  const { id } = state.me;
+  const session = {
+    id, onExpired, token: getToken(), baseUrl: getBaseUrl(),
+    prefix: `outbox_v2:${getBaseUrl()}:${id}:`, outbox: [],
+    appActive: AppState.currentState === 'active', retryDelay: 500,
+    syncCursor: 0, needsSync: true, syncSocket: null,
+    ready: false, receiptsInFlight: new Map(), attempted: new Set(), sent: new Set(),
+  };
+  current = session;
+  const appState = AppState.addEventListener('change', (next) => {
+    session.appActive = next === 'active';
+    if (session.appActive) {
+      if (!session.socket) connect(session);
+      else maintain(session);
+    }
   });
-  unsubscribers = [() => appState.remove(), subscribe(sendDueReceipts)];
-  flushTimer = setInterval(flushOutbox, RETRY_EVERY_MS);
-  connect();
+  const unsubscribe = subscribe(() => sendDueReceipts(session));
+  session.cleanup = () => { appState.remove(); unsubscribe(); };
+  session.interval = setInterval(() => maintain(session), MAINTENANCE_MS);
+  await restoreOutbox(session);
+  if (current === session) connect(session);
+}
+
+async function restoreOutbox(session) {
+  if (session.ready || session.restoring) return;
+  session.restoring = true;
+  try {
+    // Migrate the old per-account list before using per-message keys.
+    const legacyKey = `outbox_${session.id}`;
+    const legacy = JSON.parse(await AsyncStorage.getItem(legacyKey)) || [];
+    if (legacy.length) {
+      await Promise.all(legacy.map((message) => AsyncStorage.setItem(
+        `${session.prefix}${message.messageId}`, JSON.stringify(message),
+      )));
+      await AsyncStorage.removeItem(legacyKey);
+    }
+    const keys = (await AsyncStorage.getAllKeys()).filter((key) => key.startsWith(session.prefix));
+    const entries = keys.length ? await AsyncStorage.multiGet(keys) : [];
+    if (current !== session) return;
+    session.outbox = entries.flatMap(([, value]) => value ? [JSON.parse(value)] : [])
+      .sort((a, b) => a.sentAt - b.sentAt);
+    for (const message of session.outbox) {
+      session.attempted.add(message.messageId);
+      addMessage({ ...message, status: 'pending' });
+    }
+    session.ready = true;
+    setOutboxCount(session.outbox.length);
+  } catch {
+    // The timer retries. New sends show a storage error until the saved queue can be restored.
+  } finally {
+    session.restoring = false;
+  }
 }
 
 export function stopConnection() {
-  stopped = true;
-  clearTimeout(reconnectTimer);
-  clearInterval(flushTimer);
-  unsubscribers.forEach((fn) => fn());
-  unsubscribers = [];
-  receiptsInFlight.clear();
-  failAllWaiting('Stopped');
-  socket?.close();
-  socket = null;
+  const session = current;
+  if (!session) return;
+  current = null;
+  clearTimeout(session.reconnect);
+  clearTimeout(session.openDeadline);
+  clearInterval(session.interval);
+  session.cleanup();
+  session.waiting?.finish(new Error('Session ended'));
+  if (session.socket) session.socket.close();
   setConnection('offline');
 }
 
-/* ---------------- the WebSocket ---------------- */
-
-function connect() {
-  if (stopped) return;
-  clearTimeout(reconnectTimer);
+function connect(session) {
+  if (current !== session || session.socket) return;
+  clearTimeout(session.reconnect);
   setConnection('connecting');
-  const url = `${getBaseUrl().replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(getToken())}`;
-  const ws = new WebSocket(url);
-  socket = ws;
+  const url = `${session.baseUrl.replace(/^http/, 'ws')}/ws`;
+  const ws = new WebSocket(url, null, { headers: { Authorization: `Bearer ${session.token}` } });
+  session.socket = ws;
 
-  ws.onopen = () => {
-    if (socket !== ws) return;
-    retryDelay = 500;
-    setConnection('online');
-    onOnline();
-  };
-  ws.onmessage = (e) => {
-    let frame;
-    try {
-      frame = JSON.parse(e.data);
-    } catch {
-      return;
-    }
-    handleFrame(frame);
-  };
-  ws.onerror = () => {}; // onclose follows
-  ws.onclose = () => {
-    if (socket !== ws) return;
-    socket = null;
-    failAllWaiting('Connection lost'); // those messages stay in the outbox → resent later
+  const isCurrentSocket = () => current === session && session.socket === ws;
+  function disconnected(code) {
+    if (!isCurrentSocket()) return;
+    clearTimeout(session.openDeadline);
+    session.socket = null;
+    session.waiting?.finish(new Error('Connection lost'));
+    session.receiptsInFlight.clear();
     setConnection('offline');
-    if (!stopped) {
-      reconnectTimer = setTimeout(connect, retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 8000);
-    }
+    if (code === 4001) return expire(session);
+    void verifySession(session);
+    session.reconnect = setTimeout(() => connect(session), session.retryDelay);
+    session.retryDelay = Math.min(session.retryDelay * 2, 8000);
+  }
+
+  session.openDeadline = setTimeout(() => { disconnected(); ws.close(); }, 8000);
+  ws.onopen = () => {
+    if (!isCurrentSocket()) return ws.close();
+    clearTimeout(session.openDeadline);
+    session.retryDelay = 500;
+    session.needsSync = true;
+    setConnection('online');
+    maintain(session);
   };
+  ws.onmessage = (event) => {
+    if (!isCurrentSocket()) return;
+    let frame;
+    try { frame = JSON.parse(event.data); } catch { return; }
+    if (frame && typeof frame === 'object') handleFrame(session, frame);
+  };
+  ws.onclose = (event) => disconnected(event.code);
 }
 
-const isOnline = () => socket?.readyState === WebSocket.OPEN;
-
-function sendFrame(frame) {
-  if (!isOnline()) return false;
-  socket.send(JSON.stringify(frame));
-  return true;
+async function verifySession(session) {
+  if (session.checkingAuth) return;
+  session.checkingAuth = true;
+  try {
+    await api.me();
+  } catch (error) {
+    if (error.status === 401) expire(session);
+  } finally {
+    session.checkingAuth = false;
+  }
 }
 
-async function onOnline() {
+function expire(session) {
+  if (current !== session) return;
+  stopConnection();
+  session.onExpired?.();
+}
+
+function isOnline(session) {
+  return current === session && session.socket?.readyState === WebSocket.OPEN;
+}
+
+function sendFrame(session, frame) {
+  if (!isOnline(session)) return false;
+  try {
+    session.socket.send(JSON.stringify(frame));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function maintain(session) {
+  if (current !== session) return;
+  if (!session.ready && !session.restoring) {
+    void restoreOutbox(session).then(() => flushOutbox(session));
+  }
+  if (!isOnline(session)) return;
+  void sync(session);
+  void flushOutbox(session);
+  sendDueReceipts(session);
+}
+
+async function sync(session) {
+  const ws = session.socket;
+  if (!session.needsSync || session.syncSocket === ws) return;
+  session.syncSocket = ws;
+  const cursor = session.syncCursor;
   try {
     const [conversations, users, missed] = await Promise.all([
-      api.conversations(), api.users(), api.missed(state.lastServerTime),
+      api.conversations(), api.users(), api.missed(cursor),
     ]);
+    if (!isOnline(session) || session.socket !== ws) return;
     conversations.forEach(upsertConversation);
     setUsers(users);
-    missed.forEach((m) => addMessage({ ...m, status: 'sent' }, { fromOthers: true }));
-  } catch (err) {
-    console.warn('sync failed', err.message);
+    let nextCursor = cursor;
+    for (const message of missed) {
+      addMessage({ ...message, status: 'sent' }, arrival(session, session.synced));
+      nextCursor = Math.max(nextCursor, message.serverTime || 0, message.receiptTime || 0);
+    }
+    // Advance only after applying the whole response. A live frame cannot skip an older row.
+    session.syncCursor = nextCursor;
+    session.synced = true;
+    session.needsSync = false;
+  } catch (error) {
+    if (error.status === 401) expire(session);
+  } finally {
+    if (session.syncSocket === ws) session.syncSocket = null;
   }
-  flushOutbox();
 }
 
-/* ---------------- receiving ---------------- */
+function arrival(session, fromOthers = true) {
+  return { fromOthers, viewing: session.appActive ? state.activeConversationId : null };
+}
 
-function handleFrame(frame) {
+function handleFrame(session, frame) {
   switch (frame.type) {
     case 'ack':
     case 'nack': {
-      const waiting = waitingAcks.get(frame.messageId);
-      if (!waiting) return;
-      clearTimeout(waiting.timer);
-      waitingAcks.delete(frame.messageId);
-      if (frame.type === 'ack') waiting.resolve(frame);
+      if (session.waiting?.id !== frame.messageId) return;
+      if (frame.type === 'ack') session.waiting.finish(null, frame);
       else {
-        const err = new Error(frame.error || 'Refused');
-        err.permanent = true;
-        waiting.reject(err);
+        const error = new Error(frame.error || 'The server refused this message.');
+        error.permanent = !frame.retryable;
+        session.waiting.finish(error);
       }
-      return;
+      break;
     }
     case 'message':
-      if (!state.conversations.has(frame.payload.conversationId)) api.conversations().then((l) => l.forEach(upsertConversation)).catch(() => {});
-      addMessage({ ...frame.payload, status: 'sent' }, { fromOthers: true });
-      return;
+      if (!state.conversations.has(frame.payload.conversationId)) void refreshConversations(session);
+      addMessage({ ...frame.payload, status: 'sent' }, arrival(session));
+      break;
     case 'conversation':
       upsertConversation(frame.payload);
-      return;
+      break;
     case 'receipt':
-      applyReceipt(frame);
-      return;
+    case 'receiptAck': {
+      const userId = frame.type === 'receiptAck' ? session.id : frame.userId;
+      if (userId === session.id) {
+        for (const id of frame.messageIds) {
+          session.receiptsInFlight.delete(`delivered:${id}`);
+          if (frame.status === 'read') session.receiptsInFlight.delete(`read:${id}`);
+        }
+      }
+      if (applyReceipt({ ...frame, userId }) < frame.messageIds.length) {
+        session.needsSync = true;
+      }
+      break;
+    }
     case 'presence':
       setPresence(frame);
-      return;
+      break;
     case 'pin':
-      setPinLocal(frame.conversationId, frame.pinnedAt); // pinned on my other device
-      return;
+      setPinLocal(frame.conversationId, frame.pinnedAt);
+      break;
     case 'user':
       state.users.set(frame.payload.id, frame.payload);
       notify();
-      return;
-    default:
-      // 'signal' (P2P is a web-app feature) and anything new: ignored
+      break;
   }
 }
 
-/* ---------------- sending ---------------- */
-
-const uuid = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-  const r = (Math.random() * 16) | 0;
-  return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-});
-
-export function sendText(conversationId, raw) {
-  const text = raw.trim();
-  if (!text) return;
-  const message = {
-    messageId: uuid(),
-    conversationId,
-    senderId: state.me.id,
-    senderName: state.me.displayName,
-    text,
-    encrypted: false, // end-to-end encryption is implemented in the web app only
-    nonce: null,
-    sentAt: Date.now(),
-    serverTime: null,
-    status: 'pending',
-  };
-  addMessage(message);
-  outbox.push(message);
-  saveOutbox();
-  flushOutbox();
+async function refreshConversations(session) {
+  try {
+    const conversations = await api.conversations();
+    if (current === session) conversations.forEach(upsertConversation);
+  } catch (error) {
+    if (error.status === 401) expire(session);
+  }
 }
 
-function waitForAck(messageId) {
+export async function sendText(conversationId, raw) {
+  const text = raw.trim();
+  if (!text) return;
+  if (text.length > MAX_TEXT) throw new Error('Message is too long.');
+  await enqueue(conversationId, text, {}, MAX_TEXT);
+}
+
+export async function sendVoice(conversationId, { base64, mime, durationMs }) {
+  await enqueue(conversationId, base64, { kind: 'voice', mime, durationMs }, MAX_VOICE);
+}
+
+async function enqueue(conversationId, content, extra, limit) {
+  const session = current;
+  if (!session?.ready) throw new Error('The saved outbox is unavailable. Try again in a moment.');
+  const messageId = randomUUID();
+  const sentAt = Date.now();
+  const payload = await encryptContent(conversationId, content);
+  if (payload.text.length > limit) throw new Error('This message is too large to send.');
+  if (current !== session) return;
+  const message = {
+    messageId, conversationId, senderId: session.id, senderName: state.me.displayName,
+    ...payload, ...extra, sentAt, serverTime: null, status: 'pending',
+  };
+  try {
+    await AsyncStorage.setItem(`${session.prefix}${messageId}`, JSON.stringify(message));
+  } catch {
+    throw new Error('Could not save the message to the outbox. Free device storage and try again.');
+  }
+  if (current !== session) return;
+  session.outbox.push(message);
+  addMessage(message);
+  setOutboxCount(session.outbox.length);
+  void flushOutbox(session);
+}
+
+function sendAndWait(session, message) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      waitingAcks.delete(messageId);
-      reject(new Error('No ack (timeout)'));
-    }, ACK_TIMEOUT_MS);
-    waitingAcks.set(messageId, { resolve, reject, timer });
+    const finish = (error, ack) => {
+      clearTimeout(timer);
+      session.waiting = null;
+      if (error) reject(error);
+      else resolve(ack);
+    };
+    const timer = setTimeout(() => finish(new Error('No server acknowledgement')), ACK_TIMEOUT_MS);
+    session.waiting = { id: message.messageId, finish };
+    if (!sendFrame(session, { type: 'message', payload: message })) finish(new Error('Connection lost'));
   });
 }
 
-function failAllWaiting(reason) {
-  for (const [, w] of waitingAcks) {
-    clearTimeout(w.timer);
-    w.reject(new Error(reason));
-  }
-  waitingAcks.clear();
-}
-
-async function flushOutbox() {
-  if (flushing || !isOnline() || outbox.length === 0) return;
-  flushing = true;
+async function flushOutbox(session) {
+  if (session.flushing || !session.ready || !session.outbox.length || !isOnline(session)) return;
+  session.flushing = true;
   try {
-    while (outbox.length && isOnline()) {
-      const msg = outbox[0];
-      const { messageId, conversationId, senderId, senderName, text, encrypted, nonce, sentAt } = msg;
-      const started = performance.now();
-      try {
-        const ack = waitForAck(messageId);
-        sendFrame({ type: 'message', payload: { messageId, conversationId, senderId, senderName, text, encrypted, nonce, sentAt } });
-        const { serverTime } = await ack;
-        recordRtt({
-          chatType: state.conversations.get(conversationId)?.type || 'unknown',
-          encrypted,
-          rttMs: performance.now() - started,
-        });
-        outbox.shift();
-        addMessage({ ...msg, serverTime, status: 'sent' });
-      } catch (err) {
-        if (!err.permanent) break; // temporary → keep it, retry later
-        outbox.shift();
-        addMessage({ ...msg, status: 'failed' });
-      } finally {
-        saveOutbox();
+    while (session.outbox.length && isOnline(session)) {
+      const message = session.outbox[0];
+      const { messageId, conversationId, encrypted, status, serverTime, ...fields } = message;
+      if (!session.sent.has(messageId)) {
+        const firstAttempt = !session.attempted.has(messageId);
+        session.attempted.add(messageId);
+        const started = performance.now();
+        try {
+          const ack = await sendAndWait(session, { ...fields, messageId, conversationId, encrypted });
+          if (current !== session) return;
+          addMessage({ ...message, serverTime: ack.serverTime, status: 'sent' });
+          if (firstAttempt && !ack.duplicate) {
+            recordRtt({ chatType: state.conversations.get(conversationId)?.type || 'unknown',
+              encrypted, rttMs: performance.now() - started });
+          }
+        } catch (error) {
+          if (current !== session || !error.permanent) return;
+          addMessage({ ...message, status: 'failed', error: error.message });
+        }
+        session.sent.add(messageId);
       }
+      try {
+        await AsyncStorage.removeItem(`${session.prefix}${messageId}`);
+      } catch {
+        return; // Retry removal without retransmitting a message already settled in this session.
+      }
+      session.outbox.shift();
+      session.attempted.delete(messageId);
+      session.sent.delete(messageId);
+      if (current === session) setOutboxCount(session.outbox.length);
     }
   } finally {
-    flushing = false;
+    session.flushing = false;
   }
 }
 
-function saveOutbox() {
-  setOutboxCount(outbox.length);
-  AsyncStorage.setItem(outboxKey(), JSON.stringify(outbox)).catch(() => {});
-}
-
-/* ---------------- receipts ---------------- */
-
-function sendDueReceipts() {
-  const me = state.me?.id;
-  if (!me || !isOnline()) return;
-  const seeing = appActive ? state.activeConversationId : null;
+function sendDueReceipts(session) {
+  if (!isOnline(session)) return;
+  const seeing = session.appActive ? state.activeConversationId : null;
+  const now = Date.now();
+  for (const [key, expires] of session.receiptsInFlight) {
+    if (expires <= now) session.receiptsInFlight.delete(key);
+  }
   for (const [conversationId, box] of state.messages) {
     const due = { delivered: [], read: [] };
-    for (const m of box.values()) {
-      if (m.senderId === me || m.serverTime == null) continue;
-      const status = conversationId === seeing && !m.readBy?.includes(me) ? 'read'
-        : !m.deliveredTo?.includes(me) && !m.readBy?.includes(me) ? 'delivered' : null;
-      if (status && !receiptsInFlight.has(`${status}:${m.messageId}`)) due[status].push(m.messageId);
+    for (const message of box.values()) {
+      if (message.senderId === session.id || message.serverTime == null) continue;
+      const status = conversationId === seeing && !message.readBy?.includes(session.id) ? 'read'
+        : !message.deliveredTo?.includes(session.id) && !message.readBy?.includes(session.id) ? 'delivered' : null;
+      if (status && !session.receiptsInFlight.has(`${status}:${message.messageId}`)) {
+        due[status].push(message.messageId);
+      }
     }
-    for (const status of ['delivered', 'read']) {
-      const messageIds = due[status];
-      if (!messageIds.length) continue;
-      if (sendFrame({ type: 'receipt', status, conversationId, messageIds })) {
-        messageIds.forEach((id) => receiptsInFlight.add(`${status}:${id}`));
-        applyReceipt({ conversationId, messageIds, userId: me, status });
-        setTimeout(() => messageIds.forEach((id) => receiptsInFlight.delete(`${status}:${id}`)), 5000);
+    for (const [status, ids] of Object.entries(due)) {
+      for (let offset = 0; offset < ids.length; offset += MAX_RECEIPT_IDS) {
+        const messageIds = ids.slice(offset, offset + MAX_RECEIPT_IDS);
+        if (!sendFrame(session, { type: 'receipt', status, conversationId, messageIds })) return;
+        for (const id of messageIds) session.receiptsInFlight.set(`${status}:${id}`, now + ACK_TIMEOUT_MS);
       }
     }
   }
 }
 
-/** Pin / unpin a chat (max 3). Shown at once; undone if the server refuses. Returns an error message or null. */
 export async function setChatPinned(conversationId, pinned) {
+  const session = current;
   const before = state.pins.get(conversationId) ?? null;
   setPinLocal(conversationId, pinned ? before || Date.now() : null);
   try {
     const { pinnedAt } = await api.setPinned(conversationId, pinned);
-    setPinLocal(conversationId, pinnedAt);
+    if (current === session) setPinLocal(conversationId, pinnedAt);
     return null;
-  } catch (err) {
-    setPinLocal(conversationId, before);
-    return err.message;
+  } catch (error) {
+    if (current === session) setPinLocal(conversationId, before);
+    if (error.status === 401) expire(session);
+    return error.message;
   }
 }
 
-/** Load one chat's full history from the server (persistent database). */
 export async function loadHistory(conversationId) {
-  const history = await api.messages(conversationId);
-  history.forEach((m) => addMessage({ ...m, status: 'sent' }));
+  const session = current;
+  try {
+    const history = await api.messages(conversationId);
+    if (current === session) history.forEach((message) => addMessage({ ...message, status: 'sent' }));
+  } catch (error) {
+    if (error.status === 401) expire(session);
+    throw error;
+  }
 }

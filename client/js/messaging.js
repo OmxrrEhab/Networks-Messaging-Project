@@ -10,7 +10,7 @@
  *      → if the Wi-Fi drops, nothing is lost; it is sent on reconnect.
  *   3. RECEIVE: put pushed messages in the store.
  *   4. RECONNECT: every time we become 'online', ask the server
- *      "what did I miss since serverTime X?" and then flush the outbox.
+ *      for changes since the last completed snapshot and flush the outbox.
  *   5. PRESENCE: the server pushes { type:'presence', userId, online, lastSeen }
  *      whenever someone connects or disconnects (WhatsApp "last seen").
  *   6. RECEIPTS (WhatsApp ticks): tell the server "delivered" for every
@@ -33,6 +33,7 @@ import { metrics } from './metrics.js';
 import * as p2p from './p2p.js';
 import { forgetAllPlayers } from './voice.js';
 import { uuid, toast } from './ui/dom.js';
+import { messageStorage } from './localMessages.js';
 import {
   state, subscribe, addMessage, applyReceipt, setConnection, setOutboxCount,
   setConversations, upsertConversation, setUsers, setPresence, upsertUser, setP2pState, setPinLocal,
@@ -43,19 +44,15 @@ const RETRY_EVERY_MS = 3000;
 const P2P_RETRY_MS = 10000;
 
 let transport = null;
-let outbox = [];          // messages waiting for an ack, oldest first
-let flushing = false;     // true while we are sending the outbox
+let session = null;
 let retryTimer = null;
-let firstSyncDone = false;
 let unsubscribeStore = null;
-const receiptsInFlight = new Set(); // 'delivered:<messageId>' / 'read:<messageId>' being sent now
 const p2pLastTry = new Map();        // userId → when we last tried to open a direct link
-let p2pSaveTimer = null;
 
 /* ---------------- protocol choice ---------------- */
 
 export function getProtocol() {
-  return localStorage.getItem(PROTOCOL_KEY) || CONFIG.DEFAULT_PROTOCOL;
+  return localStorage.getItem(PROTOCOL_KEY) === 'sse' ? 'sse' : CONFIG.DEFAULT_PROTOCOL;
 }
 
 export function switchProtocol(protocol) {
@@ -71,12 +68,18 @@ export function simulateDrop(seconds) {
 
 /* ---------------- start / stop ---------------- */
 
-export function startMessaging() {
-  firstSyncDone = false;
-  outbox = loadOutbox();
-  outbox.forEach((m) => addMessage({ ...m, status: 'pending' })); // show unsent ones
+export function startMessaging({ onSessionExpired, onConversationsLoaded }) {
+  const userId = state.me.id;
+  const queue = messageStorage('outbox', userId);
+  const directLog = messageStorage('p2p_log', userId);
+  const outbox = queue.list().filter((message) => message.senderId === userId);
+  session = {
+    userId, queue, directLog, outbox, cursor: 0, synced: false, receiptsInFlight: new Set(),
+    retrying: new Set(outbox.map((message) => message.messageId)), onSessionExpired, onConversationsLoaded,
+  };
+  directLog.list().forEach((message) => addMessage(message));
+  outbox.forEach((message) => addMessage({ ...message, status: 'pending' }));
   setOutboxCount(outbox.length);
-  loadP2pLog().forEach((m) => addMessage(m)); // direct messages live only on the phones
 
   p2p.init(state.me.id, {
     sendSignal: (frame) => (transport ? transport.sendSignal(frame) : Promise.reject(new Error('offline'))),
@@ -85,14 +88,18 @@ export function startMessaging() {
   });
 
   connect(getProtocol());
-  retryTimer = setInterval(flushOutbox, RETRY_EVERY_MS);
+  retryTimer = setInterval(() => {
+    flushOutbox();
+    sendDueReceipts();
+    maybeConnectP2p();
+    if (session?.needsSync && transport) synchronize(transport);
+  }, RETRY_EVERY_MS);
   document.addEventListener('visibilitychange', onVisibilityChange);
   // Any change (new message, chat opened, ...) may mean a receipt is due,
   // or that we should open a direct P2P link.
   unsubscribeStore = subscribe(() => {
     sendDueReceipts();
     maybeConnectP2p();
-    saveP2pLogSoon();
   });
 }
 
@@ -101,8 +108,10 @@ export function stopMessaging() {
   document.removeEventListener('visibilitychange', onVisibilityChange);
   unsubscribeStore?.();
   unsubscribeStore = null;
-  receiptsInFlight.clear();
+  session?.syncing?.controller.abort();
+  session = null;
   forgetAllPlayers();
+  e2e.clearCache();
   p2p.closeAll();
   p2pLastTry.clear();
   transport?.disconnect();
@@ -110,16 +119,33 @@ export function stopMessaging() {
 }
 
 function connect(protocol) {
+  const current = session;
+  if (!current) return;
   transport?.disconnect();
-  const t = createTransport(protocol, getToken());
+  const t = createTransport(protocol, getToken(), current.userId);
   transport = t;
+  const liveWebSocket = protocol === 'ws' && CONFIG.MODE === 'live';
+  let connectedBefore = false;
   t.onStatus = (status) => {
     if (transport !== t) return; // an old transport we replaced
     setConnection(status, t.label);
-    if (status === 'online') onOnline();
+    if (status === 'online') {
+      if (connectedBefore && liveWebSocket) synchronize(t, { restart: true });
+      else if (current.syncing?.transport === t) current.syncAgain = true;
+      else synchronize(t);
+      connectedBefore = true;
+      if (liveWebSocket) flushOutbox();
+    }
   };
-  t.onFrame = handleFrame;
+  t.onFrame = (frame) => {
+    if (transport !== t) return;
+    if (frame.type === 'sessionExpired') session?.onSessionExpired();
+    else handleFrame(frame);
+  };
   t.connect();
+  // Listing conversations and loading history can still work over HTTP if
+  // the selected live transport is slow to open or temporarily unavailable.
+  if (!current.synced) synchronize(t);
 }
 
 /** Phone screen turned back on → try to reconnect immediately. */
@@ -132,20 +158,53 @@ function onVisibilityChange() {
 
 /* ---------------- reconnect: catch up ---------------- */
 
-async function onOnline() {
+async function synchronize(t, { restart = false } = {}) {
+  const current = session;
+  if (!current || (!restart && current.syncing?.transport === t)) return;
+  current.syncing?.controller.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const timeout = setTimeout(() => controller.abort(), CONFIG.HTTP_TIMEOUT_MS);
+  const sync = { transport: t, controller };
+  const isCurrent = () => session === current && transport === t && current.syncing === sync;
+  current.syncing = sync;
+  current.syncAgain = false;
   try {
-    // We may have been added to a new group while offline,
-    // and people came and went (online / last seen) while we were away.
-    const [conversations, users] = await Promise.all([api.getConversations(), api.getUsers()]);
-    setConversations(conversations);
-    setUsers(users);
-    // Everything stored on the server after the newest message we have.
-    const missed = await api.getMissedMessages(state.lastServerTime);
-    for (const msg of missed) addMessage({ ...msg, status: 'sent' }, { fromOthers: firstSyncDone });
-    firstSyncDone = true;
-  } catch (err) {
-    console.warn('Could not fetch missed messages:', err);
+    // Apply each response as it becomes available so a slow directory or
+    // history request cannot hold up the rest of startup.
+    const requests = [
+      api.getConversations(signal).then((conversations) => {
+        if (!isCurrent()) return;
+        setConversations(conversations);
+        current.onConversationsLoaded(conversations);
+      }),
+      api.getUsers(signal).then((users) => {
+        if (isCurrent()) setUsers(users);
+      }),
+      api.getMissedMessages(current.cursor, signal).then((missed) => {
+        if (!isCurrent()) return;
+        // Live pushes and ACKs may overtake this request. Only a fully applied
+        // history snapshot can advance the cursor past an offline gap.
+        for (const msg of missed) {
+          acceptServerMessage(msg, current.synced);
+          current.cursor = Math.max(current.cursor, msg.serverTime || 0, msg.receiptTime || 0);
+        }
+        current.synced = true;
+      }),
+    ];
+    const results = await Promise.allSettled(requests.map((request) => request.catch((error) => {
+      if (error.status === 401 && isCurrent()) current.onSessionExpired();
+      throw error;
+    })));
+    if (!isCurrent()) return;
+    const errors = results.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
+    current.needsSync = errors.length > 0 || current.syncAgain;
+    if (errors.length) console.warn('Could not synchronize chats:', errors[0].message);
+  } finally {
+    clearTimeout(timeout);
+    if (current.syncing === sync) current.syncing = null;
   }
+  if (current.syncAgain && t.status === 'online') synchronize(t);
   flushOutbox();
   sendDueReceipts();
 }
@@ -157,7 +216,7 @@ function handleFrame(frame) {
     case 'message': {
       const msg = frame.payload;
       if (!state.conversations.has(msg.conversationId)) refreshConversations();
-      addMessage({ ...msg, status: 'sent' }, { fromOthers: true });
+      acceptServerMessage(msg, true);
       break;
     }
     case 'conversation':
@@ -173,7 +232,9 @@ function handleFrame(frame) {
       break;
     case 'signal':
       // P2P introduction (offer / answer / addresses) relayed by the server
-      p2p.handleSignal(frame);
+      if ([...state.conversations.values()].some((conv) => conv.type === 'private' && conv.members.includes(frame.from))) {
+        p2p.handleSignal(frame);
+      }
       break;
     case 'presence':
       // { userId, online, lastSeen } → "online" / "last seen today at 14:32"
@@ -192,17 +253,25 @@ function handleFrame(frame) {
 }
 
 async function refreshConversations() {
+  const current = session;
   try {
-    setConversations(await api.getConversations());
+    const conversations = await api.getConversations();
+    if (session === current) setConversations(conversations);
   } catch { /* will retry on next reconnect */ }
+}
+
+function acceptServerMessage(msg, fromOthers) {
+  if (state.messages.get(msg.conversationId)?.get(msg.messageId)?.via === 'p2p') {
+    session.directLog.remove(msg.messageId);
+  }
+  addMessage({ ...msg, status: 'sent', via: undefined }, { fromOthers });
 }
 
 /* ---------------- sending ---------------- */
 
 export function sendText(conversationId, rawText) {
   const text = rawText.trim();
-  if (!text) return;
-  submit(conversationId, text, { kind: 'text' });
+  return Boolean(text && submit(conversationId, text, { kind: 'text' }));
 }
 
 /**
@@ -218,7 +287,16 @@ export function sendVoice(conversationId, { base64, mime, durationMs }) {
 const P2P_MAX_CHARS = 200 * 1024;
 
 function submit(conversationId, content, extra) {
-  const sealed = e2e.encrypt(conversationId, content); // { text, encrypted, nonce }
+  if (!session || !state.conversations.has(conversationId)) return false;
+  if (extra.kind === 'text' && content.length > 20_000) {
+    toast('Message is too long');
+    return false;
+  }
+  const sealed = e2e.encrypt(conversationId, content);
+  if (extra.kind === 'voice' && sealed.text.length > 1_536_000) {
+    toast('Voice message is too long');
+    return false;
+  }
   const message = {
     messageId: uuid(),            // made on the phone → resends keep the SAME id
     conversationId,
@@ -231,17 +309,15 @@ function submit(conversationId, content, extra) {
     status: 'pending',
   };
 
-  // Private chat with a direct link up → skip the server.
-  const peerId = p2pPeerOf(conversationId);
-  if (peerId && p2p.isOpen(peerId) && message.text.length < P2P_MAX_CHARS) {
-    sendDirect(message, peerId);
-    return;
+  if (!session.queue.put(message)) {
+    toast('Phone storage is full. Free space before sending this message.');
+    return false;
   }
-
   addMessage(message);
-  outbox.push(message);
-  saveOutbox();
+  session.outbox.push(message);
+  setOutboxCount(session.outbox.length);
   flushOutbox();
+  return true;
 }
 
 /** Only the agreed fields go on the wire (no `status`, no `serverTime`). */
@@ -254,38 +330,63 @@ function toWire(m) {
 
 /** Send waiting messages one by one, in order. Stops at the first failure. */
 async function flushOutbox() {
-  if (flushing || !transport || transport.status !== 'online' || outbox.length === 0) return;
-  flushing = true;
+  const current = session;
+  if (!current || current.flushing) return;
+  const { outbox, queue, retrying } = current;
+  current.flushing = true;
   try {
-    while (outbox.length && transport?.status === 'online') {
+    while (session === current && outbox.length) {
       const msg = outbox[0];
+      const peerId = p2pPeerOf(msg.conversationId);
+      const direct = !retrying.has(msg.messageId) && peerId && p2p.isOpen(peerId) && msg.text.length < P2P_MAX_CHARS;
+      const t = transport;
+      if (!direct && t?.status !== 'online') break;
+      const protocol = direct ? 'p2p' : t.protocol;
+      const firstAttempt = !retrying.has(msg.messageId);
+      retrying.add(msg.messageId);
       const started = performance.now();
       try {
-        const ack = await transport.send({ type: 'message', payload: toWire(msg) });
-        metrics.recordRtt({
-          protocol: getProtocol(),
+        let sent;
+        let duplicate = false;
+        if (direct) {
+          await p2p.sendMessage(peerId, toWire(msg));
+          sent = { ...msg, via: 'p2p', status: 'sent', deliveredTo: [peerId] };
+          if (!current.directLog.put(sent)) continue; // Keep the outbox item for server fallback.
+        } else {
+          const ack = await t.send({ type: 'message', payload: toWire(msg) });
+          if (ack?.messageId !== msg.messageId || !Number.isSafeInteger(ack.serverTime)) throw new Error('Invalid server acknowledgement');
+          sent = { ...msg, serverTime: ack.serverTime, status: 'sent' };
+          duplicate = ack.duplicate;
+        }
+        outbox.shift();
+        queue.remove(msg.messageId);
+        retrying.delete(msg.messageId);
+        if (session !== current) return;
+        if (firstAttempt && !duplicate) metrics.recordRtt({
+          protocol,
           encrypted: msg.encrypted,
           chatType: state.conversations.get(msg.conversationId)?.type || 'unknown',
           rttMs: performance.now() - started,
         });
-        outbox.shift();
-        addMessage({ ...msg, serverTime: ack.serverTime, status: 'sent' });
+        addMessage(sent);
       } catch (err) {
+        if (session !== current) return;
+        if (direct) continue; // Retry through the server with the same ID.
         if (err.permanent) {
           // The server said NO (e.g. not a member) → retrying will not help.
           outbox.shift();
+          queue.remove(msg.messageId);
+          retrying.delete(msg.messageId);
           addMessage({ ...msg, status: 'failed' });
           toast(`Message not sent: ${err.message}`);
         } else {
           break; // temporary problem → keep it, try again later
         }
-      } finally {
-        saveOutbox();
       }
     }
   } finally {
-    flushing = false;
-    setOutboxCount(outbox.length);
+    current.flushing = false;
+    if (session === current) setOutboxCount(outbox.length);
   }
 }
 
@@ -293,12 +394,14 @@ async function flushOutbox() {
 
 /** Pin / unpin a chat. Shown at once; undone if the server says no (e.g. already 3 pinned). */
 export async function setChatPinned(conversationId, pinned) {
+  const current = session;
   const before = state.pins.get(conversationId) ?? null;
   setPinLocal(conversationId, pinned ? before || Date.now() : null);
   try {
     const { pinnedAt } = await api.setPinned(conversationId, pinned);
-    setPinLocal(conversationId, pinnedAt);
+    if (session === current) setPinLocal(conversationId, pinnedAt);
   } catch (err) {
+    if (session !== current) return;
     setPinLocal(conversationId, before);
     toast(err.message);
   }
@@ -323,76 +426,49 @@ function maybeConnectP2p() {
   p2p.connect(peerId);
 }
 
-async function sendDirect(message, peerId) {
-  const msg = { ...message, via: 'p2p' };
-  addMessage(msg);
-  const started = performance.now();
-  try {
-    await p2p.sendMessage(peerId, toWire(msg));
-    metrics.recordRtt({ protocol: 'p2p', encrypted: msg.encrypted, chatType: 'private', rttMs: performance.now() - started });
-    // The other PHONE acked it → it is delivered (✓✓) straight away.
-    addMessage({ ...msg, status: 'sent', deliveredTo: [peerId] });
-  } catch (err) {
-    // Direct link broke → send it through the server instead. Same messageId,
-    // so even if the peer DID get it, it is never shown twice.
-    console.warn('[p2p] falling back to the server:', err.message);
-    const viaServer = { ...msg, via: undefined };
-    addMessage(viaServer);
-    outbox.push(viaServer);
-    saveOutbox();
-    flushOutbox();
-  }
-}
-
 /** A frame that arrived on a direct link from `fromId`. */
 function handleP2pFrame(fromId, frame) {
   const conv = state.conversations.get(frame.payload?.conversationId ?? frame.conversationId);
   // Only accept what belongs to OUR private chat with this person.
-  if (conv?.type !== 'private' || !conv.members.includes(fromId) || !conv.members.includes(state.me.id)) return;
+  if (!session || conv?.type !== 'private' || !conv.members.includes(fromId) || !conv.members.includes(session.userId)) return false;
 
   if (frame.type === 'message') {
-    const { messageId, text, encrypted, nonce, sentAt } = frame.payload;
-    if (typeof messageId !== 'string' || typeof text !== 'string') return;
-    const voice = frame.payload.kind === 'voice'
-      ? { kind: 'voice', mime: String(frame.payload.mime || 'audio/webm'), durationMs: Number(frame.payload.durationMs) || 0 }
+    const { messageId, text, encrypted, nonce, sentAt, kind, mime, durationMs } = frame.payload;
+    if (typeof messageId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(messageId) || typeof text !== 'string' ||
+        !text.trim() || text.length > P2P_MAX_CHARS || typeof encrypted !== 'boolean' ||
+        (kind !== undefined && kind !== 'text' && kind !== 'voice') ||
+        (!encrypted && kind !== 'voice' && text.length > 20_000) ||
+        (encrypted && (typeof nonce !== 'string' || !/^[A-Za-z0-9+/]{32}$/.test(nonce)))) return false;
+    if ((encrypted || kind === 'voice') && (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text))) return false;
+    if (kind === 'voice' && (typeof mime !== 'string' || mime.length > 100 || !/^audio\/[\w.+-]+(;[\w=.,\s-]*)?$/.test(mime) ||
+        !Number.isInteger(durationMs) || durationMs < 1 || durationMs > 120_000)) return false;
+    const existing = state.messages.get(conv.id)?.get(messageId);
+    if (existing) return existing.senderId === fromId && existing.text === text && existing.nonce === (nonce ?? null);
+    const voice = kind === 'voice'
+      ? { kind, mime, durationMs }
       : { kind: 'text' };
-    addMessage({
+    const message = {
       ...voice,
-      messageId, conversationId: conv.id, text, encrypted: !!encrypted, nonce: nonce ?? null,
-      sentAt: Number(sentAt) || Date.now(),
+      messageId, conversationId: conv.id, text, encrypted, nonce: encrypted ? nonce : null,
+      sentAt: Number.isSafeInteger(sentAt) && sentAt > 0 && sentAt <= 8.64e15 ? sentAt : Date.now(),
       senderId: fromId, // trust the link, not the payload
       senderName: state.users.get(fromId)?.displayName || fromId,
-      serverTime: null, via: 'p2p', status: 'sent', deliveredTo: [state.me.id],
-    }, { fromOthers: true });
-  } else if (frame.type === 'receipt' && frame.status === 'read') {
-    applyReceipt({ conversationId: conv.id, messageIds: frame.messageIds || [], userId: fromId, status: 'read' });
+      serverTime: null, via: 'p2p', status: 'sent', deliveredTo: [session.userId],
+    };
+    if (!session.directLog.put(message)) return false;
+    addMessage(message, { fromOthers: true });
+    return true;
   }
-}
-
-/* direct messages never reach the server, so this phone keeps its own copy */
-
-const p2pLogKey = () => `chat_p2p_log_${state.me?.id}`;
-
-function loadP2pLog() {
-  try {
-    return JSON.parse(localStorage.getItem(p2pLogKey())) || [];
-  } catch {
-    return [];
+  if (frame.type === 'receipt' && frame.status === 'read' && Array.isArray(frame.messageIds)) {
+    const box = state.messages.get(conv.id);
+    const ids = frame.messageIds.filter((id) => {
+      const message = box?.get(id);
+      return message?.senderId === session.userId && message.via === 'p2p' && message.serverTime == null;
+    });
+    applyReceipt({ conversationId: conv.id, messageIds: ids, userId: fromId, status: 'read' });
+    for (const id of ids) session.directLog.put(box.get(id));
   }
-}
-
-function saveP2pLogSoon() {
-  clearTimeout(p2pSaveTimer);
-  p2pSaveTimer = setTimeout(() => {
-    if (!state.me) return;
-    const direct = [];
-    for (const box of state.messages.values()) {
-      for (const m of box.values()) if (m.via === 'p2p' && m.serverTime == null && m.status !== 'pending') direct.push(m);
-    }
-    try {
-      localStorage.setItem(p2pLogKey(), JSON.stringify(direct.slice(-1000)));
-    } catch { /* storage full (voice messages are big): keep what's already saved */ }
-  }, 500);
+  return false;
 }
 
 /* ---------------- receipts (✓✓ grey = delivered, ✓✓ blue = read) ---------------- */
@@ -405,9 +481,11 @@ function saveP2pLogSoon() {
  * because the message still won't have my id in deliveredTo / readBy.
  */
 function sendDueReceipts() {
-  const me = state.me?.id;
-  if (!me || !transport || transport.status !== 'online') return;
-  const seeing = document.visibilityState === 'visible' ? state.activeConversationId : null;
+  const current = session;
+  if (!current) return;
+  const me = current.userId;
+  const chatVisible = document.body.dataset.screen === 'chat' || window.matchMedia('(min-width: 800px)').matches;
+  const seeing = document.visibilityState === 'visible' && chatVisible ? state.activeConversationId : null;
 
   for (const [conversationId, box] of state.messages) {
     const due = { delivered: [], read: [] };
@@ -419,61 +497,37 @@ function sendDueReceipts() {
         if (conversationId === seeing && !msg.readBy?.includes(me)) directRead.push(msg);
         continue;
       }
-      if (msg.serverTime == null) continue;
+      if (msg.serverTime == null || transport?.status !== 'online') continue;
       const status = conversationId === seeing && !msg.readBy?.includes(me) ? 'read'
         : !msg.deliveredTo?.includes(me) && !msg.readBy?.includes(me) ? 'delivered'
         : null;
-      if (status && !receiptsInFlight.has(`${status}:${msg.messageId}`)) due[status].push(msg.messageId);
+      if (status && !current.receiptsInFlight.has(`${status}:${msg.messageId}`)) due[status].push(msg.messageId);
     }
     for (const status of ['delivered', 'read']) {
-      if (due[status].length) sendReceipt(conversationId, status, due[status]);
+      const ids = due[status];
+      for (let i = 0; i < ids.length; i += 500) sendReceipt(current, conversationId, status, ids.slice(i, i + 500));
     }
     if (directRead.length) {
       const messageIds = directRead.map((m) => m.messageId);
       if (p2p.sendFrame(directRead[0].senderId, { type: 'receipt', status: 'read', conversationId, messageIds })) {
         applyReceipt({ conversationId, messageIds, userId: me, status: 'read' });
+        for (const id of messageIds) current.directLog.put(box.get(id));
       }
     }
   }
 }
 
-async function sendReceipt(conversationId, status, messageIds) {
+async function sendReceipt(current, conversationId, status, messageIds) {
+  const { receiptsInFlight, userId } = current;
   const keys = messageIds.map((id) => `${status}:${id}`);
   keys.forEach((k) => receiptsInFlight.add(k));
   try {
-    await transport.sendReceipt({ type: 'receipt', status, conversationId, messageIds });
+    const confirmed = await transport.sendReceipt({ type: 'receipt', status, conversationId, messageIds });
     // Remember it locally too, so we don't send it again.
-    applyReceipt({ conversationId, messageIds, userId: state.me.id, status });
+    if (session === current) applyReceipt({ conversationId, messageIds: confirmed?.messageIds ?? messageIds, userId, status });
   } catch (err) {
     console.warn(`[messaging] ${status} receipt not sent (will retry):`, err.message);
   } finally {
     keys.forEach((k) => receiptsInFlight.delete(k));
   }
-}
-
-/* ---------------- outbox survives closing the browser ---------------- */
-
-const outboxKey = () => `chat_outbox_${state.me?.id}`;
-
-function loadOutbox() {
-  try {
-    return JSON.parse(localStorage.getItem(outboxKey())) || [];
-  } catch {
-    return [];
-  }
-}
-
-let warnedStorageFull = false;
-
-function saveOutbox() {
-  try {
-    localStorage.setItem(outboxKey(), JSON.stringify(outbox));
-    warnedStorageFull = false;
-  } catch {
-    // localStorage is small (~5 MB) and voice messages are big. The outbox is
-    // still in memory and will be sent; it just won't survive closing the page.
-    if (!warnedStorageFull) toast('Phone storage is full: unsent messages are kept only while this page stays open');
-    warnedStorageFull = true;
-  }
-  setOutboxCount(outbox.length);
 }

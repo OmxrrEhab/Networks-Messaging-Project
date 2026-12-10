@@ -1,15 +1,13 @@
 {
-  "name": "dev",
+  "name": "networks-browser-tests",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "private": true,
+  "description": "Browser integration tests for the LAN Chat client",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test *.test.cjs",
+    "test:refresh": "node --test refresh.test.cjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "dependencies": {
-    "ws": "^8.23.1"
+  "devDependencies": {
+    "playwright-core": "1.65.2"
   }
 }

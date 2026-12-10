@@ -1,8 +1,8 @@
 /**
  * voice.js — recording and playing voice messages.
  *
- * RECORDING uses the browser's MediaRecorder (Opus in WebM on Android/Chrome,
- * AAC in MP4 on iPhone). Browsers only give the microphone to SECURE pages
+ * RECORDING prefers AAC in MP4 and keeps browser-supported Opus fallbacks.
+ * Browsers only give the microphone to SECURE pages
  * (https:// or localhost), so on http://<laptop-ip>:3000 we send the user to
  * the server's https door (https://<laptop-ip>:3443, see server/src/tls.js).
  *
@@ -21,6 +21,9 @@ import { e2e } from './e2e.js';
 
 export const MAX_VOICE_MS = 2 * 60 * 1000; // same limit as the server
 const BITRATE = 24000; // 24 kbit/s Opus/AAC: clear speech, ≈ 180 KB per minute
+const RECORDING_TYPES = [
+  'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm',
+];
 
 /* ---------------- recording ---------------- */
 
@@ -32,9 +35,46 @@ export function secureUrl() {
   return `https://${location.hostname}:${window.CHAT_HTTPS_PORT}${location.pathname}${location.search}`;
 }
 
-function pickMime() {
-  const options = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
-  return options.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+function startSupportedRecorder(stream, onChunk, onError) {
+  // Safari can offer both Opus/WebM and AAC/MP4. Prefer the format that the
+  // native iOS player can decode directly, without guessing by user agent.
+  const supported = RECORDING_TYPES.filter((type) => MediaRecorder.isTypeSupported?.(type));
+  for (const mime of [...supported, '']) {
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: BITRATE });
+      recorder.ondataavailable = (event) => { if (event.data.size) onChunk(event.data); };
+      recorder.onerror = onError;
+      recorder.start(250);
+      return { recorder, mime };
+    } catch (error) {
+      // A recorder can still reject a format it advertised. Leave the mic
+      // open for the next choice, and let other errors reach the caller.
+      if (error.name !== 'NotSupportedError' || !mime) throw error;
+      if (recorder) recorder.ondataavailable = recorder.onerror = null;
+    }
+  }
+}
+
+function audioMime(type) {
+  if (typeof type !== 'string') return null;
+  const container = type.split(';')[0].trim().toLowerCase();
+  if (!/^audio\/[\w.+-]+$/.test(container) || container.length > 100) return null;
+  const codecs = /;\s*codecs\s*=\s*"?([\w.+-]+(?:\s*,\s*[\w.+-]+)*)"?\s*(?:;|$)/i.exec(type)?.[1];
+  // The wire format accepts an unquoted codec parameter. Keep the encoder's
+  // codec declaration where present instead of relabelling recorded bytes.
+  const mime = codecs ? `${container};codecs=${codecs.toLowerCase().replace(/\s+/g, '')}` : container;
+  return mime.length <= 100 ? mime : container;
+}
+
+function recordedMime(recorderType, chunkType, requestedType) {
+  const recorder = audioMime(recorderType);
+  const chunk = audioMime(chunkType);
+  // Some recorders declare a container first and put the codec on the output.
+  if (recorder && chunk?.startsWith(`${recorder};`)) return chunk;
+  const actual = recorder || chunk || audioMime(requestedType);
+  if (!actual) throw new Error('No audio recording format was reported');
+  return actual;
 }
 
 /**
@@ -45,14 +85,21 @@ function pickMime() {
  */
 export async function startRecording() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-  const mime = pickMime();
-  const recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: BITRATE });
+  const release = () => stream.getTracks().forEach((track) => track.stop());
   const chunks = [];
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  let capture;
+  let recordingError;
+  try {
+    capture = startSupportedRecorder(stream, (chunk) => chunks.push(chunk), (event) => {
+      recordingError = event.error || new Error('Recording failed');
+      release();
+    });
+  } catch (err) {
+    release();
+    throw err;
+  }
+  const { recorder, mime } = capture;
   const started = performance.now();
-  recorder.start(250); // a chunk every 250 ms
-
-  const release = () => stream.getTracks().forEach((t) => t.stop()); // turn the mic (and its red dot) off
 
   return {
     elapsed: () => performance.now() - started,
@@ -63,15 +110,24 @@ export async function startRecording() {
     },
     stop() {
       return new Promise((resolve, reject) => {
-        recorder.onstop = async () => {
+        const finish = async () => {
           release();
-          const durationMs = Math.round(performance.now() - started);
-          const type = recorder.mimeType || mime || 'audio/webm';
-          const blob = new Blob(chunks, { type });
-          if (blob.size === 0) return reject(new Error('Nothing was recorded'));
-          resolve({ base64: await blobToBase64(blob), mime: type, durationMs: Math.min(durationMs, MAX_VOICE_MS) });
+          if (recordingError) return reject(recordingError);
+          try {
+            const durationMs = Math.round(performance.now() - started);
+            if (!chunks.length) throw new Error('Nothing was recorded');
+            const type = recordedMime(recorder.mimeType, chunks[0].type, mime);
+            const blob = new Blob(chunks, { type });
+            resolve({ base64: await blobToBase64(blob), mime: type, durationMs: Math.min(durationMs, MAX_VOICE_MS) });
+          } catch (err) {
+            reject(err);
+          }
         };
-        recorder.stop();
+        if (recorder.state === 'inactive') void finish();
+        else {
+          recorder.onstop = finish;
+          recorder.stop();
+        }
       });
     },
   };
@@ -80,7 +136,10 @@ export async function startRecording() {
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      resolve(dataUrl.slice(dataUrl.lastIndexOf(',') + 1));
+    };
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });
@@ -101,41 +160,30 @@ export function formatDuration(ms) {
 
 /* ---------------- playing ---------------- */
 
-const players = new Map(); // messageId → { el, audio, url, key }
+const players = new Map(); // messageId → { el, audio, decoded }
 const MAX_PLAYERS = 60;    // keep memory small: forget the oldest players
-let playing = null;        // only one voice message plays at a time
+let playing = null;        // only one decoded audio source is active at a time
 
 /**
  * The player element for a voice message (the same element every time the
  * chat is re-drawn, so playback isn't interrupted by new messages arriving).
  */
 export function voicePlayer(msg, { mine }) {
-  // Re-make the player if the message changed meaningfully (e.g. its secret was entered later).
-  const key = `${msg.encrypted}|${msg.encrypted ? e2e.isEnabled(msg.conversationId) : ''}|${msg.text.length}`;
+  const opened = e2e.decrypt(msg);
+  const decoded = opened.ok ? opened.text : opened.reason;
   const cached = players.get(msg.messageId);
-  if (cached && cached.key === key) return cached.el;
+  if (cached?.decoded === decoded && cached.mime === msg.mime) return cached.el;
   if (cached) forget(msg.messageId);
 
-  const opened = e2e.decrypt(msg); // once per player, not on every re-draw
   if (!opened.ok) {
     const el = h('div', { class: 'voice locked' },
       opened.reason === 'no-key' ? '🔒 Encrypted voice message — tap 🔓 above and enter the chat secret' : '🔒 Cannot decrypt — wrong secret?');
-    remember(msg.messageId, { el, key });
-    return el;
-  }
-
-  let url;
-  try {
-    url = URL.createObjectURL(base64ToBlob(opened.text, msg.mime || 'audio/webm'));
-  } catch {
-    const el = h('div', { class: 'voice locked' }, '⚠️ Broken voice message');
-    remember(msg.messageId, { el, key });
+    remember(msg.messageId, { el, decoded, mime: msg.mime });
     return el;
   }
 
   const audio = new Audio();
-  audio.preload = 'metadata';
-  audio.src = url;
+  audio.preload = 'none';
   const total = msg.durationMs || 0;
 
   const button = h('button', { class: 'voice-play', type: 'button', 'aria-label': 'Play voice message' }, '▶');
@@ -156,8 +204,22 @@ export function voicePlayer(msg, { mine }) {
 
   button.onclick = () => {
     if (audio.paused) {
-      if (playing && playing !== audio) playing.pause();
-      playing = audio;
+      if (playing?.audio !== audio) {
+        playing?.release();
+        try {
+          const url = URL.createObjectURL(base64ToBlob(decoded, msg.mime || 'audio/webm'));
+          audio.src = url;
+          playing = { audio, release: () => {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+            URL.revokeObjectURL(url);
+            playing = null;
+          } };
+        } catch {
+          return toast('Broken voice message');
+        }
+      }
       audio.play().catch(() => toast("This phone can't play this voice message format"));
     } else audio.pause();
   };
@@ -186,29 +248,27 @@ export function voicePlayer(msg, { mine }) {
     button.disabled = true;
   };
 
-  remember(msg.messageId, { el, audio, url, key });
+  remember(msg.messageId, { el, audio, decoded, mime: msg.mime });
   return el;
 }
 
 function remember(id, player) {
   players.set(id, player);
   while (players.size > MAX_PLAYERS) {
-    const oldest = players.keys().next().value;
-    if (players.get(oldest)?.audio === playing) break; // never drop the one that's playing
-    forget(oldest);
+    const evict = [...players].find(([, candidate]) => !candidate.audio || candidate.audio !== playing?.audio);
+    if (evict) forget(evict[0]);
   }
 }
 
 function forget(id) {
   const p = players.get(id);
   if (!p) return;
-  p.audio?.pause();
-  if (p.url) URL.revokeObjectURL(p.url);
+  if (p.audio && p.audio === playing?.audio) playing.release();
   players.delete(id);
 }
 
 /** Logout: stop everything and free memory. */
 export function forgetAllPlayers() {
-  for (const id of [...players.keys()]) forget(id);
-  playing = null;
+  playing?.release();
+  players.clear();
 }

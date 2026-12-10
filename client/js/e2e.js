@@ -35,7 +35,8 @@ const nacl = window.nacl; // loaded by <script src="vendor/nacl-fast.min.js">
 // Secrets are saved per user AND per chat, so two accounts on one device don't share them.
 const secretKey = (conversationId) => `e2e_secret_${state.me?.id}_${conversationId}`;
 const keyCache = new Map(); // "userId|conversationId" → Uint8Array(32)
-const openedCache = new Map(); // messageId → { key, result } so we unlock each message only once
+const openedCache = new Map();
+const MAX_OPENED_MESSAGES = 500;
 
 /* ----- text ↔ bytes ↔ base64 helpers ----- */
 const encoder = new TextEncoder();
@@ -72,6 +73,16 @@ function getKey(conversationId) {
 }
 
 export const e2e = {
+  generateSecret() {
+    return toBase64(nacl.randomBytes(24));
+  },
+
+  clearCache() {
+    for (const key of keyCache.values()) key.fill(0);
+    keyCache.clear();
+    openedCache.clear();
+  },
+
   /** Is encryption turned on for this chat on this phone? */
   isEnabled(conversationId) {
     return Boolean(localStorage.getItem(secretKey(conversationId)));
@@ -79,12 +90,12 @@ export const e2e = {
 
   setSecret(conversationId, secret) {
     localStorage.setItem(secretKey(conversationId), secret);
-    keyCache.delete(`${state.me?.id}|${conversationId}`);
+    this.clearCache();
   },
 
   removeSecret(conversationId) {
     localStorage.removeItem(secretKey(conversationId));
-    keyCache.delete(`${state.me?.id}|${conversationId}`);
+    this.clearCache();
   },
 
   /**
@@ -111,10 +122,12 @@ export const e2e = {
     if (!message.encrypted) return { ok: true, text: message.text };
     const key = getKey(message.conversationId);
     if (!key) return { ok: false, reason: 'no-key' };
-    const cached = openedCache.get(message.messageId);
-    if (cached && cached.key === key) return cached.result;
+    const id = `${message.conversationId}|${message.senderId}|${message.messageId}`;
+    const cached = openedCache.get(id);
+    if (cached?.key === key && cached.text === message.text && cached.nonce === message.nonce) return cached.result;
     const result = this.open(message, key);
-    openedCache.set(message.messageId, { key, result });
+    openedCache.set(id, { key, text: message.text, nonce: message.nonce, result });
+    if (openedCache.size > MAX_OPENED_MESSAGES) openedCache.delete(openedCache.keys().next().value);
     return result;
   },
 

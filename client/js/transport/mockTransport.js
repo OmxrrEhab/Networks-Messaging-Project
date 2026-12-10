@@ -25,6 +25,7 @@ export class MockTransport extends BaseTransport {
     this.label = `${protocol === 'sse' ? 'HTTP POST + SSE' : 'WebSocket'} (mock)`;
     this.unsubscribe = null;
     this.dropTimer = null;
+    this.connectTimer = null;
     this.tabId = uuid();          // this tab = one "connection" for presence
     this.heartbeatTimer = null;
     this.onPageHide = () => mockBackend.leave(this.token, this.tabId); // tab closed → offline
@@ -32,7 +33,8 @@ export class MockTransport extends BaseTransport {
 
   connect() {
     this.setStatus('connecting');
-    setTimeout(() => {
+    clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(() => {
       if (this.dropTimer) return; // still "broken"
       this.unsubscribe?.();
       this.unsubscribe = mockBackend.subscribe((frame) => {
@@ -133,6 +135,7 @@ export class MockTransport extends BaseTransport {
   reconnectNow() {}
 
   disconnect() {
+    clearTimeout(this.connectTimer);
     this.stopPresence();
     clearTimeout(this.dropTimer);
     this.dropTimer = null;
