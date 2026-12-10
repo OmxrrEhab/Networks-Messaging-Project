@@ -1,8 +1,8 @@
 /**
  * voice.js — recording and playing voice messages.
  *
- * RECORDING uses the browser's MediaRecorder (Opus in WebM on Android/Chrome,
- * AAC in MP4 on iPhone). Browsers only give the microphone to SECURE pages
+ * RECORDING prefers AAC in MP4 and keeps browser-supported Opus fallbacks.
+ * Browsers only give the microphone to SECURE pages
  * (https:// or localhost), so on http://<laptop-ip>:3000 we send the user to
  * the server's https door (https://<laptop-ip>:3443, see server/src/tls.js).
  *
@@ -21,6 +21,9 @@ import { e2e } from './e2e.js';
 
 export const MAX_VOICE_MS = 2 * 60 * 1000; // same limit as the server
 const BITRATE = 24000; // 24 kbit/s Opus/AAC: clear speech, ≈ 180 KB per minute
+const RECORDING_TYPES = [
+  'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm',
+];
 
 /* ---------------- recording ---------------- */
 
@@ -32,9 +35,46 @@ export function secureUrl() {
   return `https://${location.hostname}:${window.CHAT_HTTPS_PORT}${location.pathname}${location.search}`;
 }
 
-function pickMime() {
-  const options = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
-  return options.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+function startSupportedRecorder(stream, onChunk, onError) {
+  // Safari can offer both Opus/WebM and AAC/MP4. Prefer the format that the
+  // native iOS player can decode directly, without guessing by user agent.
+  const supported = RECORDING_TYPES.filter((type) => MediaRecorder.isTypeSupported?.(type));
+  for (const mime of [...supported, '']) {
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: BITRATE });
+      recorder.ondataavailable = (event) => { if (event.data.size) onChunk(event.data); };
+      recorder.onerror = onError;
+      recorder.start(250);
+      return { recorder, mime };
+    } catch (error) {
+      // A recorder can still reject a format it advertised. Leave the mic
+      // open for the next choice, and let other errors reach the caller.
+      if (error.name !== 'NotSupportedError' || !mime) throw error;
+      if (recorder) recorder.ondataavailable = recorder.onerror = null;
+    }
+  }
+}
+
+function audioMime(type) {
+  if (typeof type !== 'string') return null;
+  const container = type.split(';')[0].trim().toLowerCase();
+  if (!/^audio\/[\w.+-]+$/.test(container) || container.length > 100) return null;
+  const codecs = /;\s*codecs\s*=\s*"?([\w.+-]+(?:\s*,\s*[\w.+-]+)*)"?\s*(?:;|$)/i.exec(type)?.[1];
+  // The wire format accepts an unquoted codec parameter. Keep the encoder's
+  // codec declaration where present instead of relabelling recorded bytes.
+  const mime = codecs ? `${container};codecs=${codecs.toLowerCase().replace(/\s+/g, '')}` : container;
+  return mime.length <= 100 ? mime : container;
+}
+
+function recordedMime(recorderType, chunkType, requestedType) {
+  const recorder = audioMime(recorderType);
+  const chunk = audioMime(chunkType);
+  // Some recorders declare a container first and put the codec on the output.
+  if (recorder && chunk?.startsWith(`${recorder};`)) return chunk;
+  const actual = recorder || chunk || audioMime(requestedType);
+  if (!actual) throw new Error('No audio recording format was reported');
+  return actual;
 }
 
 /**
@@ -47,22 +87,19 @@ export async function startRecording() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
   const release = () => stream.getTracks().forEach((track) => track.stop());
   const chunks = [];
-  let recorder;
+  let capture;
   let recordingError;
-  const mime = pickMime();
-  const started = performance.now();
   try {
-    recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: BITRATE });
-    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    recorder.onerror = (event) => {
+    capture = startSupportedRecorder(stream, (chunk) => chunks.push(chunk), (event) => {
       recordingError = event.error || new Error('Recording failed');
       release();
-    };
-    recorder.start(250); // a chunk every 250 ms
+    });
   } catch (err) {
     release();
     throw err;
   }
+  const { recorder, mime } = capture;
+  const started = performance.now();
 
   return {
     elapsed: () => performance.now() - started,
@@ -78,9 +115,9 @@ export async function startRecording() {
           if (recordingError) return reject(recordingError);
           try {
             const durationMs = Math.round(performance.now() - started);
-            const type = recorder.mimeType || mime || 'audio/webm';
+            if (!chunks.length) throw new Error('Nothing was recorded');
+            const type = recordedMime(recorder.mimeType, chunks[0].type, mime);
             const blob = new Blob(chunks, { type });
-            if (!blob.size) throw new Error('Nothing was recorded');
             resolve({ base64: await blobToBase64(blob), mime: type, durationMs: Math.min(durationMs, MAX_VOICE_MS) });
           } catch (err) {
             reject(err);
@@ -99,7 +136,10 @@ export async function startRecording() {
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      resolve(dataUrl.slice(dataUrl.lastIndexOf(',') + 1));
+    };
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });

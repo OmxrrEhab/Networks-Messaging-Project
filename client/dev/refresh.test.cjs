@@ -314,7 +314,7 @@ async function instrumentWebSockets(page) {
   await page.addInitScript(() => {
     const BrowserWebSocket = window.WebSocket;
     const readReadyState = Object.getOwnPropertyDescriptor(BrowserWebSocket.prototype, 'readyState').get;
-    const controls = { sockets: [], online: true, visibility: 'visible', holdNext: false, elapsedWhileSuspended: 0 };
+    const controls = { sockets: [], online: true, visibility: 'visible', holdNext: false, hangFreshSockets: false, elapsedWhileSuspended: 0 };
     window.wsTest = controls;
     Object.defineProperty(navigator, 'onLine', { get: () => controls.online });
     Object.defineProperty(document, 'visibilityState', { get: () => controls.visibility });
@@ -323,6 +323,15 @@ async function instrumentWebSockets(page) {
     Date.now = () => now() + controls.elapsedWhileSuspended;
     window.WebSocket = new Proxy(BrowserWebSocket, {
       construct(target, args) {
+        if (controls.hangFreshSockets) {
+          // Safari can stall before issuing an upgrade. The rest of the page
+          // keeps using the real HTTP service while these sockets stay silent.
+          const socket = new EventTarget();
+          socket.readyState = BrowserWebSocket.CONNECTING;
+          socket.close = () => { socket.readyState = BrowserWebSocket.CLOSED; };
+          controls.sockets.push({ socket, startedAt: performance.now(), hanging: true });
+          return socket;
+        }
         const socket = new target(...args);
         const record = {
           socket, startedAt: performance.now(), held: controls.holdNext,
@@ -580,6 +589,114 @@ test(`${engine} WebSocket recovery remains single after repeated interruptions a
   await online(page, 'ws', 3_000);
   assert.equal((await attempts(page)).length, before + 5);
   await expectServerConnections(page, 1);
+});
+
+test(`${engine} restores chat over authenticated SSE when WebSocket stays stuck, then returns to WebSocket`, { timeout: 45_000 }, async (t) => {
+  const { page, owner, partner, conversation } = await recoveryClient(t, 'fallback');
+  await openChat(page, partner.user.displayName);
+  const before = (await attempts(page)).length;
+  const documentStarted = await page.evaluate(() => {
+    localStorage.setItem('chat_protocol', 'ws');
+    window.wsTest.sockets.at(-1).ignoreIncoming = true;
+    return performance.timeOrigin;
+  });
+  const context = page.context();
+  const session = (await context.cookies()).find((cookie) => cookie.httpOnly);
+  assert.ok(session, 'The original browser session is authenticated');
+  const accepted = 'Accepted once before the outage';
+  await clickSend(page, accepted);
+  await page.locator('.status-bar').getByText(/1 message waiting to send/).waitFor();
+  await page.waitForFunction(async ({ id, text }) => {
+    const response = await fetch(`/api/conversations/${id}/messages`);
+    return (await response.json()).some((message) => message.text === text);
+  }, { id: conversation.id, text: accepted }, { polling: 100 });
+
+  await setNetwork(page, false);
+  await page.locator('.status-bar[data-status="offline"]').waitFor({ timeout: 3_000 });
+  const missed = 'Missed while WebSocket was unavailable';
+  const queued = 'Queued for automatic fallback';
+  await send(partner, conversation.id, missed);
+  await clickSend(page, queued);
+  await page.locator('.status-bar').getByText(/2 messages waiting to send/).waitFor();
+  assert.equal(await bubble(page, missed).count(), 0);
+
+  const fallbackRequested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route((url) => url.pathname === '/sse', async (route) => {
+    fallbackRequested.resolve(true);
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.evaluate(() => { window.wsTest.hangFreshSockets = true; });
+    await setNetwork(page, true);
+    const requested = await Promise.race([fallbackRequested.promise, delay(15_000, false, { ref: false })]);
+    assert.ok(requested, 'Repeated stalled upgrades start an SSE candidate');
+    assert.ok((await attempts(page)).length >= before + 2);
+    assert.notEqual(await page.locator('.status-bar').getAttribute('data-status'), 'online',
+      'A pending candidate cannot appear online');
+    await expectServerConnections(page, 0);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+
+  const alternate = page.locator('.status-bar[data-status="online"]').getByText('HTTP POST + SSE (WebSocket retrying)', { exact: false });
+  await alternate.waitFor({ timeout: 5_000 });
+  await expectServerConnections(page, 0, 1);
+  await page.getByRole('heading', { name: partner.user.displayName }).waitFor();
+  await bubble(page, missed).waitFor();
+  await page.locator('.bubble-row.mine').filter({ hasText: queued }).getByLabel('Sent').waitFor();
+  const sseMessage = 'Received live during the SSE fallback';
+  await send(partner, conversation.id, sseMessage);
+  await bubble(page, sseMessage).waitFor();
+
+  await page.waitForFunction((count) => window.wsTest.sockets.length >= count, before + 3, { timeout: 5_000 });
+  await alternate.waitFor({ timeout: 3_000 });
+  assert.equal(await page.evaluate(() => window.wsTest.sockets.filter(
+    ({ socket, hanging }) => hanging && socket.readyState === WebSocket.CONNECTING).length), 1);
+  await page.evaluate(() => { window.wsTest.hangFreshSockets = false; });
+  await online(page, 'ws', 12_000);
+  await expectServerConnections(page, 1);
+  const resumed = 'Received live after WebSocket recovered';
+  await send(partner, conversation.id, resumed);
+  await bubble(page, resumed).waitFor();
+
+  const expected = [accepted, missed, queued, sseMessage, resumed];
+  assert.deepEqual(await page.locator('.bubble-row .text').allTextContents(), expected);
+  const persisted = await request(`conversations/${conversation.id}/messages`, { token: owner.token });
+  assert.deepEqual(persisted.map(({ text }) => text), expected);
+  assert.equal(await page.evaluate(() => performance.timeOrigin), documentStarted);
+  assert.equal(await page.evaluate(() => localStorage.getItem('chat_protocol')), 'ws');
+  assert.ok((await context.cookies()).some((cookie) => cookie.name === session.name && cookie.value === session.value));
+});
+
+test(`${engine} explicitly selecting SSE stops the WebSocket retry during active fallback`, { timeout: 30_000 }, async (t) => {
+  const { page, owner, partner } = await recoveryClient(t, 'fallswitch');
+  await setNetwork(page, false);
+  await page.evaluate(() => { window.wsTest.hangFreshSockets = true; });
+  await setNetwork(page, true);
+  const connection = page.locator('.status-bar[data-status="online"]');
+  await connection.getByText('HTTP POST + SSE (WebSocket retrying)', { exact: false }).waitFor({ timeout: 15_000 });
+  await expectServerConnections(page, 0, 1);
+
+  await selectSse(page);
+  await connection.getByText('· HTTP POST + SSE', { exact: true }).waitFor();
+  const before = (await attempts(page)).length;
+  // The previous attempt or its next timer would fire during this window.
+  await delay(6_000);
+  assert.equal((await attempts(page)).length, before);
+  assert.ok(await page.evaluate(() => window.wsTest.sockets.every(
+    ({ socket }) => socket.readyState === WebSocket.CLOSED)));
+  assert.equal(await page.evaluate(() => localStorage.getItem('chat_protocol')), 'sse');
+  await expectList(page, owner.user.displayName, partner.user.displayName);
+  await expectServerConnections(page, 0, 1);
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await page.getByPlaceholder('Username').waitFor();
+  const stats = await request('stats', { token: owner.token });
+  assert.deepEqual(stats.activeConnections, { total: 0, ws: 0, sse: 0 });
 });
 
 test(`${engine} WebSocket recovery replaces a stalled replay and flushes the outbox promptly`, { timeout: 25_000 }, async (t) => {

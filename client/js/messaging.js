@@ -124,7 +124,6 @@ function connect(protocol) {
   transport?.disconnect();
   const t = createTransport(protocol, getToken(), current.userId);
   transport = t;
-  t.protocol = protocol;
   const liveWebSocket = protocol === 'ws' && CONFIG.MODE === 'live';
   let connectedBefore = false;
   t.onStatus = (status) => {
@@ -342,6 +341,7 @@ async function flushOutbox() {
       const direct = !retrying.has(msg.messageId) && peerId && p2p.isOpen(peerId) && msg.text.length < P2P_MAX_CHARS;
       const t = transport;
       if (!direct && t?.status !== 'online') break;
+      const protocol = direct ? 'p2p' : t.protocol;
       const firstAttempt = !retrying.has(msg.messageId);
       retrying.add(msg.messageId);
       const started = performance.now();
@@ -363,7 +363,7 @@ async function flushOutbox() {
         retrying.delete(msg.messageId);
         if (session !== current) return;
         if (firstAttempt && !duplicate) metrics.recordRtt({
-          protocol: direct ? 'p2p' : t.protocol,
+          protocol,
           encrypted: msg.encrypted,
           chatType: state.conversations.get(msg.conversationId)?.type || 'unknown',
           rttMs: performance.now() - started,

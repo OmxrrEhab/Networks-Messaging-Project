@@ -5,6 +5,7 @@
 
 import { CONFIG } from '../config.js';
 import { BaseTransport } from './baseTransport.js';
+import { reportTransport } from './diagnostics.js';
 import { uuid } from '../ui/dom.js';
 
 const clientId = uuid(); // One ID per document, including across protocol switches.
@@ -23,6 +24,8 @@ export class WebSocketTransport extends BaseTransport {
     const query = new URLSearchParams({ user: userId, clientId });
     this.url = `${scheme}://${location.host}${CONFIG.WS_PATH}?${query}`;
     this.label = 'WebSocket';
+    this.protocol = 'ws';
+    this.onAttemptFailed = () => {};
     this.connection = null;
     this.retryDelay = CONFIG.RECONNECT_MIN_MS;
     this.retryTimer = null;
@@ -72,18 +75,21 @@ export class WebSocketTransport extends BaseTransport {
     this.retryTimer = null;
     this.retireConnection();
     this.setStatus('connecting');
+    reportTransport('websocket-attempt');
     let socket;
     try {
       socket = new WebSocket(this.url);
     } catch {
       this.setStatus('offline');
+      reportTransport('websocket-failure', { reason: 'constructor' });
+      this.onAttemptFailed();
       this.scheduleReconnect();
       return;
     }
 
-    const connection = { socket, startedAt: Date.now(), lastPong: 0, probe: null, deadline: null };
+    const connection = { socket, startedAt: Date.now(), lastPong: 0, verified: false, probe: null, deadline: null };
     this.connection = connection;
-    connection.deadline = setTimeout(() => this.fail(connection), HANDSHAKE_TIMEOUT_MS);
+    connection.deadline = setTimeout(() => this.fail(connection, 'handshake-timeout'), HANDSHAKE_TIMEOUT_MS);
     socket.onopen = () => this.probe(connection);
     socket.onmessage = ({ data }) => {
       if (this.connection !== connection) return;
@@ -100,13 +106,14 @@ export class WebSocketTransport extends BaseTransport {
     socket.onclose = ({ code }) => {
       if (this.connection !== connection) return;
       if (code === 4001) {
+        reportTransport('websocket-session-ended', { code });
         this.disconnect();
         this.onFrame({ type: 'sessionExpired' });
       } else {
-        this.fail(connection);
+        this.fail(connection, 'close', code);
       }
     };
-    socket.onerror = () => this.fail(connection);
+    socket.onerror = () => this.fail(connection, 'error');
   }
 
   probe(connection, resuming = false) {
@@ -114,23 +121,25 @@ export class WebSocketTransport extends BaseTransport {
     clearTimeout(connection.deadline); // The handshake has finished.
     const requestId = uuid();
     connection.probe = { requestId, expiresAt: Date.now() + PROBE_TIMEOUT_MS, resuming };
-    connection.deadline = setTimeout(() => this.fail(connection), PROBE_TIMEOUT_MS);
+    connection.deadline = setTimeout(() => this.fail(connection, 'probe-timeout'), PROBE_TIMEOUT_MS);
     try {
       connection.socket.send(JSON.stringify({ type: 'ping', requestId }));
     } catch {
-      this.fail(connection);
+      this.fail(connection, 'probe-send');
     }
   }
 
   receivePong(connection, requestId) {
     const { probe } = connection;
     if (!probe || probe.requestId !== requestId) return;
-    if (Date.now() >= probe.expiresAt) return this.fail(connection);
+    if (Date.now() >= probe.expiresAt) return this.fail(connection, 'probe-timeout');
     clearTimeout(connection.deadline);
     connection.probe = null;
     connection.lastPong = Date.now();
+    connection.verified = true;
     this.recoveryUsed = false;
     this.retryDelay = CONFIG.RECONNECT_MIN_MS;
+    if (this.status !== 'online') reportTransport('websocket-verified');
     this.setStatus('online');
   }
 
@@ -178,6 +187,7 @@ export class WebSocketTransport extends BaseTransport {
   setNetworkOffline(offline) {
     if (this.networkOffline === offline) return;
     this.networkOffline = offline;
+    reportTransport('browser-network-change', { offline });
     this.recoveryUsed = false;
     this.lastRecoveryAt = -Infinity;
     if (offline) {
@@ -190,17 +200,24 @@ export class WebSocketTransport extends BaseTransport {
     }
   }
 
-  fail(connection) {
+  fail(connection, reason, code) {
     if (this.connection !== connection) return;
     const replaceNow = connection.probe?.resuming;
+    reportTransport('websocket-failure', {
+      reason, code, readyState: connection.socket.readyState, elapsedMs: Date.now() - connection.startedAt,
+    });
     this.retireConnection();
     this.setStatus('offline');
+    // A failed probe on a previously verified socket gets an immediate retry.
+    // Count failures of fresh attempts toward the alternate transport instead.
+    if (!connection.verified && !this.networkOffline && navigator.onLine !== false) this.onAttemptFailed();
     if (replaceNow) this.openSocket();
     else this.scheduleReconnect();
   }
 
   scheduleReconnect() {
     if (this.stopped || this.networkOffline || this.retryTimer !== null) return;
+    reportTransport('websocket-retry-scheduled', { delayMs: this.retryDelay });
     this.retryTimer = setTimeout(() => this.openSocket(), this.retryDelay);
     this.retryDelay = Math.min(this.retryDelay * 2, CONFIG.RECONNECT_MAX_MS);
   }
@@ -237,7 +254,7 @@ export class WebSocketTransport extends BaseTransport {
     try {
       connection.socket.send(data);
     } catch (err) {
-      this.fail(connection);
+      this.fail(connection, 'send');
       if (!ack) throw err;
     }
     return ack;

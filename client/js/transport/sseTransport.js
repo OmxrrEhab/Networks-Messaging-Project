@@ -22,6 +22,7 @@ export class SseTransport extends BaseTransport {
     super();
     this.userId = userId;
     this.label = 'HTTP POST + SSE';
+    this.protocol = 'sse';
     this.source = null;
     this.retryTimer = null;
   }
@@ -40,11 +41,14 @@ export class SseTransport extends BaseTransport {
     // Server sends plain "data:" lines (no custom event name) → 'message' event.
     source.onmessage = (event) => {
       if (this.source !== source) return;
+      let frame;
       try {
-        this.receive(JSON.parse(event.data));
+        frame = JSON.parse(event.data);
       } catch {
-        console.warn('[sse] ignored a frame that is not JSON:', event.data);
+        console.warn('[sse] ignored a frame that is not JSON');
+        return;
       }
+      this.receive(frame);
     };
 
     source.onerror = () => {

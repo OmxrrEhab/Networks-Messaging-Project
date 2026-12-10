@@ -28,7 +28,7 @@ For a locally installed development build, install the Android toolchain and run
 | Private chat | Open the new-chat picker, choose a person, and send a message. |
 | Group | Open the picker, tap **New group**, name it, and select two or more people. |
 | Symmetric encryption | Open a chat's lock button. Enter the same strong shared secret on each participating device, including browser clients. Send a text and check that both clients can unlock it. |
-| Voice | Tap the microphone, allow access, then tap Stop to send the note. Native records AAC in M4A. Playback depends on the receiving phone's codec support. |
+| Voice | Tap the microphone, allow access, then tap Stop to send the note. Native records AAC in M4A. On iOS the player allows silent-mode playback and tries a local WebKit decoder for legacy browser formats such as WebM/Opus. The device must support the clip's codec in its platform player or WebKit. |
 | Reliability | Leave the native app open, turn Wi-Fi off, and send a message. While native is offline, send it another message from the browser. Restore Wi-Fi and check both arrive once without refreshing. |
 | Device restart | Queue a message offline, close the app, turn Wi-Fi on, and reopen it with the saved session. Check that the outgoing message reaches the other device once. |
 | Performance | Open the chart button for native RTT, saved-session startup, live server statistics, and CSV sharing. |

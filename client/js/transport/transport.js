@@ -23,7 +23,7 @@
  */
 
 import { CONFIG } from '../config.js';
-import { WebSocketTransport } from './wsTransport.js';
+import { WebSocketWithFallback } from './webSocketWithFallback.js';
 import { SseTransport } from './sseTransport.js';
 import { MockTransport } from './mockTransport.js';
 
@@ -35,5 +35,5 @@ export const PROTOCOLS = {
 export function createTransport(protocol, token, userId) {
   if (CONFIG.MODE === 'mock') return new MockTransport(token, protocol);
   if (protocol === 'sse') return new SseTransport(userId);
-  return new WebSocketTransport(userId);
+  return new WebSocketWithFallback(userId);
 }

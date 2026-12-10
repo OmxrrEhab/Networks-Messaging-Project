@@ -23,6 +23,7 @@ function pickMode() {
 
 export const CONFIG = {
   MODE: pickMode(),
+  TRANSPORT_DEBUG: params.get('transportDebug') === '1',
 
   // Which application-layer protocol to use for live messages.
   // 'ws'  = WebSocket
