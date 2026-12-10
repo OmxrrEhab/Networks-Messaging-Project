@@ -1,6 +1,6 @@
 /** One conversation: bubbles, ticks, "online / last seen", composer. */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, TextInput, Pressable, FlatList, KeyboardAvoidingView, Modal, Platform, StyleSheet } from 'react-native';
 import { useTheme } from '../theme';
 import { useStore, messagesOf, conversationTitle, deliveryStatus } from '../store';
@@ -35,6 +35,7 @@ export default function ChatScreen({ conversationId, onBack }) {
   const [secretError, setSecretError] = useState('');
   const [savingSecret, setSavingSecret] = useState(false);
   const keyBytes = useMemo(() => secret ? conversationKey(conversationId, secret) : null, [conversationId, secret]);
+  const sendRecording = useCallback((voice) => sendVoice(conversationId, voice), [conversationId]);
 
   useEffect(() => {
     let active = true;
@@ -141,21 +142,25 @@ export default function ChatScreen({ conversationId, onBack }) {
         }}
       />
       <View style={[styles.composer, { backgroundColor: t.panel, borderTopColor: t.border }]}>
-        <TextInput
-          style={[styles.input, { color: t.text, borderColor: t.border, backgroundColor: t.bg }]}
-          value={text}
-          onChangeText={setText}
-          editable={!sending}
-          placeholder="Message"
-          placeholderTextColor={t.muted}
-          maxLength={20_000}
-          multiline
-        />
-        <RecordVoice disabled={!secretReady} onError={setError} onSend={(voice) => sendVoice(conversationId, voice)} />
-        <Pressable onPress={send} disabled={sending || !secretReady} style={[styles.send, { backgroundColor: t.brand }]}
-          accessibilityLabel="Send">
-          <Text style={{ color: '#fff', fontSize: 18 }}>➤</Text>
-        </Pressable>
+        <RecordVoice disabled={!secretReady} onError={setError} onSend={sendRecording}>
+          {(recordButton) => <>
+            <TextInput
+              style={[styles.input, { color: t.text, borderColor: t.border, backgroundColor: t.bg }]}
+              value={text}
+              onChangeText={setText}
+              editable={!sending}
+              placeholder="Message"
+              placeholderTextColor={t.muted}
+              maxLength={20_000}
+              multiline
+            />
+            {recordButton}
+            <Pressable onPress={send} disabled={sending || !secretReady} style={[styles.send, { backgroundColor: t.brand }]}
+              accessibilityLabel="Send">
+              <Text style={{ color: '#fff', fontSize: 18 }}>➤</Text>
+            </Pressable>
+          </>}
+        </RecordVoice>
       </View>
       <Modal visible={editingSecret} transparent animationType="fade" onRequestClose={() => setEditingSecret(false)}>
         <KeyboardAvoidingView style={styles.modal} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>

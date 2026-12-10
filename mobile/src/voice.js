@@ -3,12 +3,13 @@
  * reads temporary local files, including PCM decoded locally for legacy notes.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Platform, View, Text, Pressable, StyleSheet } from 'react-native';
+import { Keyboard, Platform, View, Text, Pressable, StyleSheet } from 'react-native';
 import { createAudioPlayer, RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import { WebView } from 'react-native-webview';
-import { useTheme } from './theme';
+import { themes, useTheme } from './theme';
+import { createVoiceCapture } from './voiceCapture';
 import { isDecodedWave, legacyDecoderHtml, voiceFormat } from './voiceMedia';
 import { createVoiceSession } from './voiceSession';
 
@@ -216,99 +217,78 @@ export function VoiceBubble({ msg, mine }) {
 }
 
 const RECORDING_OPTIONS = { ...RecordingPresets.HIGH_QUALITY, bitRate: 64000, numberOfChannels: 1 };
-const RECORDING_LIMIT_SECONDS = 60;
 
-export function RecordVoice({ onSend, onError, disabled }) {
+export function RecordVoice({ onSend, onError, disabled, children }) {
   const t = useTheme();
-  const [recording, setRecording] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const mounted = useRef(true);
+  const [phase, setPhase] = useState('idle');
+  const [durationMs, setDurationMs] = useState(0);
   const capture = useRef(null);
   const recorder = useAudioRecorder(RECORDING_OPTIONS, (status) => {
-    if (status.hasError) {
-      void finish(null, status.error || 'Recording was interrupted.');
-    } else if (status.isFinished) {
-      void finish(status.url);
-    }
+    capture.current?.handleStatus(status);
   });
 
   useEffect(() => {
-    mounted.current = true;
+    const controller = createVoiceCapture({
+      recorder,
+      requestPermission: requestRecordingPermissionsAsync,
+      voiceSession,
+      openFile: (uri) => new File(uri),
+      removeFile,
+      send: onSend,
+      onError,
+      onChange(nextPhase, nextDurationMs) {
+        if (nextPhase === 'recording') Keyboard.dismiss();
+        setPhase(nextPhase);
+        setDurationMs(nextDurationMs);
+      },
+    });
+    capture.current = controller;
     return () => {
-      mounted.current = false;
-      const run = capture.current;
       capture.current = null;
-      if (run && !run.finishing) void restorePlaybackMode(run);
+      controller.dispose();
     };
-  }, []);
+  }, [recorder, onSend, onError]);
 
-  async function begin() {
-    if (capture.current) return;
-    const run = { started: null, finishing: false };
-    capture.current = run;
-    setBusy(true);
-    try {
-      const permission = await requestRecordingPermissionsAsync();
-      if (capture.current !== run) return;
-      if (!permission.granted) throw new Error('Allow microphone access to record a voice message.');
-      await voiceSession.beginRecording(run);
-      if (capture.current !== run) return;
-      await recorder.prepareToRecordAsync();
-      if (capture.current !== run) return;
-      run.started = performance.now();
-      recorder.record({ forDuration: RECORDING_LIMIT_SECONDS });
-      if (!run.finishing) setRecording(true);
-    } catch (failure) {
-      run.started = null;
-      if (mounted.current) onError(failure.message);
-    } finally {
-      if (run.started == null && !run.finishing) await restorePlaybackMode(run);
-      if (mounted.current && !run.finishing) setBusy(false);
-    }
+  const recording = phase === 'recording';
+  useEffect(() => {
+    if (!recording) return;
+    const timer = setInterval(() => setDurationMs(capture.current?.elapsed() ?? 0), 250);
+    return () => clearInterval(timer);
+  }, [recording]);
+
+  if (phase === 'idle' || phase === 'starting') {
+    const buttonDisabled = disabled || phase === 'starting';
+    return children(
+      <Pressable disabled={buttonDisabled} onPress={() => {
+        onError('');
+        void capture.current?.begin();
+      }}
+        accessibilityRole="button" accessibilityLabel="Record voice message"
+        style={[styles.record, { backgroundColor: t.brand, opacity: buttonDisabled ? 0.6 : 1 }]}>
+        <Text style={styles.recordIcon}>🎤</Text>
+      </Pressable>
+    );
   }
 
-  async function restorePlaybackMode(run) {
-    try {
-      await voiceSession.endRecording(run);
-    } catch {
-      if (mounted.current) onError('Could not restore audio playback. Tap a voice message to try again.');
-    } finally {
-      if (capture.current === run) capture.current = null;
-    }
-  }
-
-  async function finish(autoUri = null, recordingError = null) {
-    const run = capture.current;
-    if (run?.started == null || run.finishing) return;
-    run.finishing = true;
-    setBusy(true);
-    setRecording(false);
-    let file;
-    try {
-      const durationMs = recorder.getStatus().durationMillis || performance.now() - run.started;
-      if (!autoUri && !recordingError) await recorder.stop();
-      const uri = autoUri || recorder.uri;
-      if (uri) file = new File(uri);
-      if (recordingError) throw new Error(recordingError);
-      if (!file) throw new Error('No recording file was created.');
-      if (durationMs < 200) throw new Error('Record at least a moment of audio before sending.');
-      const base64 = await file.base64();
-      if (mounted.current) await onSend({ base64, mime: 'audio/mp4;codecs=mp4a.40.2', durationMs: Math.round(durationMs) });
-    } catch (failure) {
-      if (mounted.current) onError(failure.message);
-    } finally {
-      removeFile(file);
-      await restorePlaybackMode(run);
-      if (mounted.current) setBusy(false);
-    }
-  }
-
+  const finishing = phase === 'finishing';
+  const sendDisabled = finishing || disabled;
+  const label = recording ? 'Recording...' : finishing ? 'Finishing...' : 'Recording ready';
   return (
-    <Pressable disabled={busy || (disabled && !recording)} onPress={() => recording ? finish() : begin()}
-      accessibilityLabel={recording ? 'Stop recording and send' : 'Record voice message'}
-      style={[styles.record, { backgroundColor: recording ? t.danger : t.brand, opacity: busy || disabled ? 0.6 : 1 }]}>
-      <Text style={{ color: '#fff', fontSize: 18 }}>{recording ? '■' : '🎤'}</Text>
-    </Pressable>
+    <View style={styles.recordBar}>
+      <Pressable disabled={finishing} onPress={() => capture.current?.finish('cancel')}
+        accessibilityRole="button" accessibilityLabel="Cancel recording"
+        style={[styles.record, { backgroundColor: t.bg, opacity: finishing ? 0.6 : 1 }]}>
+        <Text style={[styles.recordIcon, { color: t.danger }]}>🗑</Text>
+      </Pressable>
+      <View style={[styles.recordDot, { backgroundColor: recording ? t.danger : t.muted }]} />
+      <Text style={[styles.recordTime, { color: t.text }]}>{formatDuration(Math.floor(durationMs / 1000) * 1000)}</Text>
+      <Text style={[styles.recordLabel, { color: t.muted }]}>{label}</Text>
+      <Pressable disabled={sendDisabled} onPress={() => capture.current?.finish('send')}
+        accessibilityRole="button" accessibilityLabel="Send voice message"
+        style={[styles.record, { backgroundColor: themes.dark.brand, opacity: sendDisabled ? 0.6 : 1 }]}>
+        <Text style={styles.recordIcon}>➤</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -319,5 +299,10 @@ const styles = StyleSheet.create({
   fill: { height: 4 },
   time: { fontSize: 12, minWidth: 34, textAlign: 'right' },
   record: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  recordBar: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  recordDot: { width: 10, height: 10, borderRadius: 5 },
+  recordTime: { fontWeight: '600', fontVariant: ['tabular-nums'], minWidth: 34 },
+  recordLabel: { flex: 1 },
+  recordIcon: { color: '#fff', fontSize: 18 },
   decoder: { position: 'absolute', width: 1, height: 1, flex: 0, opacity: 0 },
 });

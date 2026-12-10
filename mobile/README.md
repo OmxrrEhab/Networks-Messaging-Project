@@ -28,12 +28,19 @@ For a locally installed development build, install the Android toolchain and run
 | Private chat | Open the new-chat picker, choose a person, and send a message. |
 | Group | Open the picker, tap **New group**, name it, and select two or more people. |
 | Symmetric encryption | Open a chat's lock button. Enter the same strong shared secret on each participating device, including browser clients. Send a text and check that both clients can unlock it. |
-| Voice | Tap the microphone, allow access, then tap Stop to send the note. Native records AAC in M4A. On iOS the player allows silent-mode playback and tries a local WebKit decoder for legacy browser formats such as WebM/Opus. The device must support the clip's codec in its platform player or WebKit. |
+| Voice | Tap the microphone and allow access. The recording bar shows a red indicator and elapsed time. Tap the trash to discard the clip or the purple send arrow to send it. Native records AAC in M4A. On iOS the player allows silent-mode playback and tries a local WebKit decoder for legacy browser formats such as WebM/Opus. The device must support the clip's codec in its platform player or WebKit. |
 | Reliability | Leave the native app open, turn Wi-Fi off, and send a message. While native is offline, send it another message from the browser. Restore Wi-Fi and check both arrive once without refreshing. |
 | Device restart | Queue a message offline, close the app, turn Wi-Fi on, and reopen it with the saved session. Check that the outgoing message reaches the other device once. |
 | Performance | Open the chart button for native RTT, saved-session startup, live server statistics, and CSV sharing. |
 
 The client keeps a per-server/account outbox. It writes the wire payload before the first send, reuses its ID until server acknowledgement, and retrieves stored chat history after opening or reconnecting. On first launch after process exit, the app checks the saved session against the server before showing chats. The session token and shared secrets use the phone's [SecureStore](https://docs.expo.dev/versions/v58.0.0/sdk/securestore/), while the outbox uses AsyncStorage.
+
+## Retest recording on an iPhone
+
+1. Open the same conversation in Expo Go and on a browser signed in as another account. In Expo Go, type a draft and start a recording. Confirm the recording bar replaces the normal composer and that its timer advances. Tap the trash. Check that the composer returns with the draft and that neither client shows a new voice note.
+2. Record again, then tap the purple send arrow quickly twice. Check that the composer returns and that one voice note appears on each client and remains in history after reopening the conversation.
+3. Play the note in the browser and send a browser recording back. Play it on the iPhone with silent mode enabled. Repeat with the same encryption secret configured on both clients.
+4. Let a recording reach the 60-second limit. Check that the finished clip stays in the composer with send and cancel available. Discard it and confirm the microphone can start another take.
 
 ## Verification and comparison
 
