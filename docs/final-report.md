@@ -2,7 +2,7 @@
 
 ## Executive summary
 
-The browser and native clients, production server, two central chat protocols, and six feature implementations are integrated. The V1 audit covers 34 available marks. Registration with persistent storage and group chat are the two proposed graded features, subject to team confirmation. Automated verification passed 121 tests and both native JavaScript bundle exports. The remaining graded evidence is the physical 10-second socket check, the exact all-phone rehearsal, the oral defense and publishing the approved revision. [V1 grading sheet](project-evaluation-v1.pdf) · [Detailed requirements matrix](requirements.md)
+The browser and native clients, production server, two central chat protocols, and six feature implementations are integrated. The V1 audit covers 34 available marks. The team completed functional physical-device testing, including the WebSocket disconnection check with a mean of **5.58 seconds** across three trials. Automated verification passed 121 tests and both native JavaScript bundle exports. The timed five-minute demonstration, team confirmation of the two proposed graded features, and oral defense preparation remain separate tasks. [V1 grading sheet](project-evaluation-v1.pdf) · [Detailed requirements matrix](requirements.md)
 
 ## Confirmed issues and fixes
 
@@ -29,7 +29,9 @@ The server heartbeat is independent of the browser's 10-second handshake deadlin
 
 **121 passing tests, zero skips or failures.** Node.js 26.13.0, Chromium 158.0.8127.108 and Playwright WebKit 27.2 on Windows. Automated phone profiles are browser test configurations. [Verification commands and evidence](verification.md)
 
-The team reported physical success for registration and login, private bidirectional messaging, both protocols, automatic offline synchronization, persistent history, group messaging, symmetric encryption, web/native interoperability, cross-platform voice recording and playback, silent-mode iPhone playback, the new native recording controls, direct P2P and relay fallback, and live server, throughput and protocol-switching statistics. In the reported iPhone 13 network recovery trial, SSE resumed immediately and WebSocket promotion followed about eight seconds later. These reports precede the new server heartbeat and text changes. [Verification record](verification.md)
+Earlier physical testing covered registration and login, private bidirectional messaging, both protocols, automatic offline synchronization, persistent history, group messaging, symmetric encryption, web/native interoperability, cross-platform voice recording and playback, silent-mode iPhone playback, the new native recording controls, direct P2P and relay fallback, and protocol-switching statistics. In the reported iPhone 13 network recovery trial, SSE resumed immediately and WebSocket promotion followed about eight seconds later.
+
+In the final functional physical-device pass, the team verified live statistics and throughput, simultaneous communication on three phones, private conversation isolation, and continued communication among the remaining clients when one disconnected. Exact message encapsulation, special characters and rapid consecutive messages passed on both WebSocket and HTTP POST + SSE, with no loss or duplication in the rapid-send checks. WebSocket airplane-mode disconnection took **5.24 s, 6.51 s and 5.00 s**, averaging **5.58 s**. All three trials met the V1 target of about 10 seconds. [Verification record](verification.md)
 
 The existing benchmark evidence is retained. Across 16 Windows loopback workloads, 8,160/8,160 intended deliveries arrived by deadline, with up to 64 live clients. On the physical iPhone 13, Safari mean/p95 storage-ACK RTT was 23.9/28.0 ms and Expo Go was 45.8/52.2 ms, with 20 accepted unencrypted private WS samples per client. The PDF uses the benchmark's sender-to-recipient latency, recipient deliveries per second and success by deadline as the three primary metrics. Physical handset RTT uses the sender-to-storage-ACK boundary. No new benchmark was needed to fill the V1 criteria. [All workloads and measurements](verification.md) · [Handset comparison](web-vs-native.md) · [TCP/UDP and P2P experiments](variants.md)
 
@@ -39,25 +41,25 @@ Marks below are available marks. Evidence identifies what can be shown. The TA a
 
 | Criterion | Marks | Evidence and remaining check |
 | --- | ---: | --- |
-| All phones connect and a closed app rejoins | 1 | Physical client connectivity reported. Verify every team phone in metrics at once and close/reopen one. |
-| Instant offline synchronization | 1 | Browser/native regression and team physical result. Rehearse B's airplane-mode return with server continuously up and no refresh. |
-| Live metrics | 1 | Counts and rates tested and physically observed. Show two reacting to join, cut and a quick burst without reload. |
-| Exact encapsulation | 1 | Fixed and automated in mixed browser transports and native encrypted send. Try V1's sample on the grading phones. |
-| No message loss | 1 | Automated online and offline delivery. Use numbered sends to show no gaps in both exact scenarios. |
-| No message duplication | 1 | Automated idempotency and replay once. Check both numbered scenarios for repeats. |
-| Simultaneous connections | 1 | Automated idle and joining client, concurrent exact sends, and 64-client measurement. Rehearse the quiet phone and fourth device with the approximate 1-second delivery target. |
-| Bidirectional exchange | 1 | Physical private bidirectional chat reported. Run the circle, short reply exchange and excluded-phone check. |
-| Usable mobile UI and separate logs | 1 | Browser profiles and isolation regressions, physical use reported. Switch between two private conversations and show proper placement. |
+| All phones connect and a closed app rejoins | 1 | Three-phone connectivity verified physically. Show each stream and close/reopen one app during the demo. |
+| Instant offline synchronization | 1 | Browser/native regression and team-reported physical pass. Show B receiving missed messages after airplane mode without refreshing. |
+| Live metrics | 1 | Live statistics and throughput passed on physical devices. Show the two metrics reacting during the demo. |
+| Exact encapsulation | 1 | Special characters and rapid sends passed on both protocols on physical devices. Show a sample during the demo. |
+| No message loss | 1 | Physical rapid sends passed without loss on both protocols. Automated tests cover online and offline delivery. Show the numbered sequences in the demo. |
+| No message duplication | 1 | Physical rapid sends passed without duplicates on both protocols. Automated tests cover idempotency and replay. Show the numbered sequences in the demo. |
+| Simultaneous connections | 1 | Simultaneous communication passed on three physical phones. Automated tests cover idle and joining clients and concurrent sends. Show the V1 sequence during the demo. |
+| Bidirectional exchange | 1 | Physical private bidirectional chat and conversation isolation passed. Show the circle, reply exchange and excluded-phone check during the demo. |
+| Usable mobile UI and separate logs | 1 | Physical private conversation isolation passed. Switch chats during the demo to show distinct logs. |
 | WebSocket whole chat | 1 | Automated and physically exercised. Show send, receive and airplane-mode recovery. |
 | HTTP POST + SSE whole chat | 1 | Automated and physically exercised. Show independent selection and live and catch-up paths, or explain if the TA requests one live mode. |
 | Explain the protocol difference | 1 | Contract and defense guide ready. Explain upgrade and duplex frames, separate HTTP command and SSE stream, acknowledgements and framing. |
-| Closed socket and surviving traffic | 1 | Loopback close and stats cleanup in 6,030 ms. Time the WS airplane cut and show surviving traffic on actual grading hardware. |
+| Closed socket and surviving traffic | 1 | Physical WebSocket disconnection passed in 5.24 s, 6.51 s and 5.00 s, with a 5.58 s mean. Remaining clients kept chatting. Show the sequence during the demo. |
 | Clean, modular, documented code | 1 | Responsibilities and symbol map documented. Team members need to locate and explain requested code within about 30 seconds. |
 | Account feature 1 · register/login, bad password and storage | 1 | Physical registration/login reported. Rehearse wrong password and explain salt/hash fields with disposable evidence. |
 | Account feature 2 · full history on second device | 1 | Independent browser session and persisted history tests. Demonstrate the same account on a second physical client. |
 | Account feature 3 · accepted history survives restart | 1 | Production restart tests pass. Restart the actual grading command using the same DB file and reopen history. |
 | Group feature 1 · create with at least three members and fan out | 1 | Physical groups reported and three-member test passed. Show creation and all live members receiving one send. |
-| Group feature 2 · offline member catches up once | 1 | Both Chromium and WebKit pass the exact three-member replay case. Repeat on the grading devices. |
+| Group feature 2 · offline member catches up once | 1 | Both Chromium and WebKit pass the exact three-member replay case. Show the three-member sequence in the demo if the team confirms group chat. |
 | Group feature 3 · private histories stay separate | 1 | Automated across WS and SSE. Open one-to-one histories after the group send. |
 | PDF · WebSocket format and rules | 1 | Page 1 defines message types, fields, auth, ACK and behavior. |
 | PDF · HTTP POST + SSE format and rules | 1 | Page 1 defines endpoints, HTTP replies and SSE data record framing. |
@@ -76,13 +78,11 @@ Marks below are available marks. Evidence identifies what can be shown. The TA a
 
 [V1 pass steps, implementation files and physical evidence by submark](requirements.md) · [Five-minute sequence](demo-guide.md) · [Oral defense and code navigation](study-guide.md)
 
-## Remaining grading risks and final physical checks
+## Remaining grading preparation and risks
 
-1. **Time the WS airplane-mode cut on the final laptop and hotspot.** Have three phone accounts connected and note the observer laptop's additional stream if applicable. Keep the laptop Settings open. Put one WS phone in airplane mode three times. Time the drop by one for active connections and, for a distinct account with no other session, online users. Keep the other two phones chatting. Target about 10 seconds in the displayed counts. Check a graceful SSE tab close separately and record silent SSE timing if tested.
-2. **Rehearse the exact online/offline numbers and text.** On both selected protocols, exchange the V1 Arabic and punctuation sample in both directions. Include real tabs and line breaks, literal `\n` and `\t`, and several rapid sends. Verify unique numbered online deliveries. Put B in airplane mode while the server stays up, send two or three numbered messages, then restore B without touching the app. Count each message and note reconnect status, delivery time and any promotion.
-3. **Confirm all-phone concurrency and isolation.** With one phone idle, carry on the conversation between the others and connect a fourth client. Follow with paired simultaneous sends and a full circle. Verify an excluded phone and a second private conversation receive none of the wrong messages.
-4. **Rehearse the proposed extras.** Register and sign in, show wrong-password rejection, open the same account on another device, restart the same persistent SQLite file and confirm an accepted message remains. Create a three-member group, send to all, then go offline with one member and repeat. Check one copy per missed message and no group entries in private logs.
-5. **Time the whole script within five minutes.** Confirm the grading laptop's LAN address or QR, tested hotspot, Expo Go session, auto-lock settings, prepared demo accounts, trusted HTTPS if used, TA appointment and team attendance. Rehearse each member's one-minute defense with exact code navigation. Record the network, times, versions and observations. [Demo and evidence plan](demo-guide.md)
+1. **Timed five-minute demonstration.** Time the complete V1 script on the grading laptop and network with all three phones. Include the verified behaviors and the selected feature demonstrations. [Demo and evidence plan](demo-guide.md)
+2. **Team confirmation of the two graded features.** Registration with persistent storage and group chat remain the proposed choices.
+3. **Oral defense preparation.** Practice each member's one-minute answers and locating the relevant code within about 30 seconds. [Oral defense guide](study-guide.md)
 
 The four unselected options remain available. The encryption implementation stores opaque ciphertext and nonce, and keys are shared out of band. V1's specific application-log demonstration would need separate evidence. The raw UDP/TCP tools compare echo and burst traffic. The full chat service uses TCP, so the UDP chat, UDP drop-recovery and full feature checks cannot be claimed. Physical direct P2P and relay fallback were team-reported. If selected later, capture phone-to-phone proof that the relay carried signaling and the direct message bypassed it. Expo Go supplies the observed native comparison environment. A release build or additional Wi-Fi benchmark represents an optional measurement under the proposed feature selection. [Optional feature audit](requirements.md)
 
@@ -98,15 +98,16 @@ The four unselected options remain available. The encryption implementation stor
 | `docs/design-report.md`, `docs/design-report.pdf`, `docs/project-evaluation-v1.pdf` | Editable report, verified three-page PDF and unchanged official handout. |
 | `docs/verification.md`, `docs/final-report.md` | Current evidence, limitations and submission readiness. |
 
-The remote `final-integration` branch was verified at `027d911` and default `main` at `132b48c`, with six commits on the integration side and zero unique to `main`. The previously pushed branch is a descendant of `main` and can fast-forward from that verified state. This pass remains local for review. Share the approved exact branch or commit link with the TA after publication. [Integration branch](https://github.com/OmxrrEhab/Networks-Messaging-Project/tree/final-integration)
+The remote `final-integration` branch was verified at `6fe3127` and default `main` at `132b48c`, with seven commits on the integration side and zero unique to `main`. The pushed branch is a descendant of `main` and can fast-forward from that verified state. This physical-evidence update remains local for review. Share the approved exact branch or commit link with the TA after publication. [Integration branch](https://github.com/OmxrrEhab/Networks-Messaging-Project/tree/final-integration)
 
-Git reachable history includes 20 non-merge commits under G3MY, 10 under Omar Ehab, 5 under Ahmed Elbassouni and 4 under OmxrrEhab. All six existing commits ahead of `main` are attributed to Omar Ehab. The five-commit author has substantive account, session, database and test contributions. The spread and multiple author strings create a potential individual grading risk under V1. Match the names and GitHub identities to the approved roster and review each member's actual work. Git author strings alone cannot establish equivalence or effort. The audit found no tracked `.env`, SQLite/database files, private TLS keys, installed dependency trees or build output, including the inspected reachable filenames. The folder structure and required README/PDF are present. [Team workflow](workflow.md)
+Git reachable history includes 20 non-merge commits under G3MY, 11 under Omar Ehab, 5 under Ahmed Elbassouni and 4 under OmxrrEhab. All seven existing commits ahead of `main` are attributed to Omar Ehab. The five-commit author has substantive account, session, database and test contributions. The spread and multiple author strings create a potential individual grading risk under V1. Match the names and GitHub identities to the approved roster and review each member's actual work. Git author strings alone cannot establish equivalence or effort. The audit found no tracked `.env`, SQLite/database files, private TLS keys, installed dependency trees or build output, including the inspected reachable filenames. The folder structure and required README/PDF are present. [Team workflow](workflow.md)
 
 ## Submission checklist and next steps
 
+- [x] Complete functional physical-device verification, including the three timed WebSocket disconnection trials.
 - [ ] Agree on registration/persistence and group messaging as the two graded features.
 - [ ] Confirm the approved three-person roster, formation receipts, assigned TA, scheduled slot and attendance.
-- [ ] Run and log the V1 laptop and three-phone rehearsal, including the WS cleanup stopwatch results. Time the chosen demo sequence within five minutes.
+- [ ] Run the complete V1 laptop and three-phone demonstration sequence with a five-minute timer.
 - [ ] Confirm each team member's genuine contribution links and practice code navigation and one-minute answers.
 - [ ] Review the working-tree diff and three-page PDF. Publish only after team approval and verify the exact submitted link opens both `README.md` and `docs/design-report.pdf`.
 

@@ -13,13 +13,27 @@
 
 **121 automated tests passed** on Node.js 26.13.0, Chromium 158.0.8127.108 and Playwright WebKit 27.2, with zero failures or skips. Run server and core with `npm.cmd test`, full Chromium with `npm.cmd test --prefix client/dev`, WebKit with `BROWSER_ENGINE=webkit` and `npm.cmd run test:refresh --prefix client/dev`, and native with `npm.cmd test --prefix mobile`. The earlier integration snapshot also passed a fresh install on Node 24, Expo Doctor 20/20 and the then-current locked production dependency audits. [Browser commands](../client/README.md) · [Native commands and exports](../mobile/README.md)
 
-The server test suppressed control pongs while keeping the test socket open. Production code terminated it and both live counters reflected the close after **6,030 ms** in the complete local run. Other clients continued WS and POST + SSE traffic around the failure. This was a loopback timing observation. The final phone-side timing includes statistics polling and remains to be measured.
+The server test suppressed control pongs while keeping the test socket open. Production code terminated it and both live counters reflected the close after **6,030 ms** in the complete local run. Other clients continued WS and POST + SSE traffic around the failure. This was the automated loopback result. The team recorded the physical-device timings below.
 
-## Physical iPhone 13 verification
+## Physical-device verification
 
 The team reported successful physical registration and login, private bidirectional messaging, both main transports, automatic offline synchronization, persistent history, group messaging, symmetric encryption, web/native interoperability, voice recording and playback across clients, silent-mode iPhone playback, the updated native recording controls, direct P2P and server-relay fallback, and live server, throughput and protocol-switching statistics.
 
-On the iPhone 13, one observed network return restored messaging through POST + SSE immediately and promoted back to WebSocket about eight seconds later. In three separate airplane-mode trials before the server heartbeat change, the two-account online count took about 25 seconds to drop from two to one. The new 3-second server control ping passed automated timing checks. Repeat the airplane-mode test on the grading network for both active connections and online users, with the remaining phones still chatting. The timed all-team run and the exact new text-fidelity and selected-feature procedures remain to be rehearsed. [Physical verification](demo-guide.md)
+On the iPhone 13, one observed network return restored messaging through POST + SSE immediately and promoted back to WebSocket about eight seconds later. Before the server heartbeat change, three separate airplane-mode trials took about 25 seconds for the two-account online count to drop from two to one.
+
+The team reported that all remaining functional physical-device tests passed.
+
+| Check | Physical-device result |
+| --- | --- |
+| Live statistics and throughput | Passed. |
+| WebSocket airplane-mode disconnection detection | Passed in **5.24 s, 6.51 s and 5.00 s**. The mean was **5.58 s**. All three trials met the V1 target of about 10 seconds. |
+| Message encapsulation and special characters | Passed on WebSocket and HTTP POST + SSE. |
+| Rapid consecutive messages | Passed on both protocols with no loss or duplication. |
+| Simultaneous communication on three phones | Passed. |
+| Private conversation isolation | Passed. |
+| Traffic during another client's disconnection | The remaining clients continued communicating. |
+
+Functional physical testing is complete. The timed five-minute demonstration, team confirmation of the two graded features, and oral defense preparation remain separate tasks. [Demo guide](demo-guide.md) · [Oral defense guide](study-guide.md)
 
 Using the same handset and server for unencrypted private WS messaging, Safari measured 23.9 ms mean and 28.0 ms p95 sender-to-server-ACK RTT. React Native in Expo Go measured 45.8 ms mean and 52.2 ms p95. Each client contributed 20 accepted samples. [Conditions, definition and limits](web-vs-native.md)
 
