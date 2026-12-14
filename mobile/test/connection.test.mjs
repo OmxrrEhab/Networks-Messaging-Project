@@ -199,4 +199,43 @@ test('native adapter interoperates with the real server and recovers a persisted
   await until(() => messagesOf(chat.id).find((m) => m.messageId === missedId)?.readBy.includes(alice.user.id), 'server confirms native read receipt');
   const history = await request(historyPath, bob.token);
   assert.deepEqual(history.find((m) => m.messageId === missedId).readBy, [alice.user.id]);
+
+  const textLimit = 20_000;
+  const sharedKey = conversationKey(chat.id, await loadSecret(chat.id));
+  const boundaryTexts = [
+    ['ASCII', 'a'.repeat(textLimit)],
+    ['Arabic', 'م'.repeat(textLimit)],
+    ['three-byte Unicode', '界'.repeat(textLimit)],
+    ['supplementary Unicode', '🔐'.repeat(textLimit / 2)],
+  ];
+  for (const [label, text] of boundaryTexts) {
+    await t.test(`encrypted ${label} persists at the 20,000-code-unit limit`, async () => {
+      assert.equal(text.length, textLimit);
+      const previousHistory = await request(historyPath, bob.token);
+      await sendText(chat.id, text);
+      await until(() => state.outboxCount === 0, 'server ACK clears the outbox');
+
+      const currentHistory = await request(historyPath, bob.token);
+      assert.equal(currentHistory.length, previousHistory.length + 1);
+      const storedMessage = currentHistory.at(-1);
+      const localMessage = messagesOf(chat.id).find((m) => m.messageId === storedMessage.messageId);
+      assert.equal(localMessage?.status, 'sent');
+      assert.equal(storedMessage.encrypted, true);
+      assert.equal(storedMessage.text.length, 4 * Math.ceil((Buffer.byteLength(text) + 16) / 3));
+      assert.deepEqual(open(storedMessage, sharedKey), { ok: true, text });
+    });
+  }
+
+  await t.test('oversized plaintext stays out of history and the outbox with or without encryption', async () => {
+    const previousLocalCount = messagesOf(chat.id).length;
+    const previousHistory = await request(historyPath, bob.token);
+    const oversizedText = 'a'.repeat(textLimit + 1);
+    await assert.rejects(sendText(chat.id, oversizedText), /Message is too long/);
+    await saveSecret(chat.id, null);
+    await assert.rejects(sendText(chat.id, oversizedText), /Message is too long/);
+
+    assert.equal(state.outboxCount, 0);
+    assert.equal(messagesOf(chat.id).length, previousLocalCount);
+    assert.equal((await request(historyPath, bob.token)).length, previousHistory.length);
+  });
 });
