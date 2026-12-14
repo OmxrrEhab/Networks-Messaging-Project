@@ -15,6 +15,9 @@ const ACK_TIMEOUT_MS = 5000;
 const MAINTENANCE_MS = 3000;
 const MAX_RECEIPT_IDS = 1000;
 const MAX_TEXT = 20_000;
+// Match server/src/db.js: up to 3 UTF-8 bytes per UTF-16 code unit,
+// plus 16 bytes of secretbox overhead, then Base64 encoding.
+const MAX_ENCRYPTED_TEXT = 4 * Math.ceil((MAX_TEXT * 3 + 16) / 3);
 const MAX_VOICE = 1500 * 1024;
 
 let current = null;
@@ -262,19 +265,21 @@ async function refreshConversations(session) {
 export async function sendText(conversationId, text) {
   if (!text.trim()) return;
   if (text.length > MAX_TEXT) throw new Error('Message is too long.');
-  await enqueue(conversationId, text, {}, MAX_TEXT);
+  await enqueue(conversationId, text, {});
 }
 
 export async function sendVoice(conversationId, { base64, mime, durationMs }) {
-  await enqueue(conversationId, base64, { kind: 'voice', mime, durationMs }, MAX_VOICE);
+  await enqueue(conversationId, base64, { kind: 'voice', mime, durationMs });
 }
 
-async function enqueue(conversationId, content, extra, limit) {
+async function enqueue(conversationId, content, extra) {
   const session = current;
   if (!session?.ready) throw new Error('The saved outbox is unavailable. Try again in a moment.');
   const messageId = randomUUID();
   const sentAt = Date.now();
   const payload = await encryptContent(conversationId, content);
+  const textLimit = payload.encrypted ? MAX_ENCRYPTED_TEXT : MAX_TEXT;
+  const limit = extra.kind === 'voice' ? MAX_VOICE : textLimit;
   if (payload.text.length > limit) throw new Error('This message is too large to send.');
   if (current !== session) return;
   const message = {
