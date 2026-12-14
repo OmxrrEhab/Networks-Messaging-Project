@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { View, Text, TextInput, Pressable, ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
 import { useTheme } from '../theme';
 
-export default function LoginScreen({ initialServer, onSubmit }) {
+export default function LoginScreen({ initialServer, notice, onResume, onSubmit }) {
   const t = useTheme();
   const [mode, setMode] = useState('login');
   const [server, setServer] = useState(initialServer || '');
@@ -14,16 +14,22 @@ export default function LoginScreen({ initialServer, onSubmit }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function submit() {
+  async function run(action) {
+    if (busy) return;
     setError('');
-    if (!server.trim()) return setError('Enter the server address shown by `npm start`');
     setBusy(true);
     try {
-      await onSubmit({ mode, server, username, password, displayName });
+      await action();
     } catch (err) {
       setError(err.message);
+    } finally {
       setBusy(false);
     }
+  }
+
+  function submit() {
+    if (!server.trim()) return setError('Enter the server address printed by the chat server.');
+    void run(() => onSubmit({ mode, server, username, password, displayName }));
   }
 
   const input = [styles.input, { color: t.text, backgroundColor: t.panel, borderColor: t.border }];
@@ -55,7 +61,13 @@ export default function LoginScreen({ initialServer, onSubmit }) {
           <TextInput style={input} value={password} onChangeText={setPassword} placeholder="Password" placeholderTextColor={t.muted}
             secureTextEntry onSubmitEditing={submit} />
 
-          {error ? <Text style={{ color: t.danger, marginTop: 4 }}>{error}</Text> : null}
+          {error || notice ? <Text accessibilityLiveRegion="polite" style={{ color: t.danger, marginTop: 4 }}>{error || notice}</Text> : null}
+
+          {onResume ? (
+            <Pressable onPress={() => run(onResume)} disabled={busy} accessibilityRole="button">
+              <Text style={{ color: t.brand, paddingVertical: 6 }}>Reconnect saved session</Text>
+            </Pressable>
+          ) : null}
 
           <Pressable onPress={submit} disabled={busy} style={[styles.button, { backgroundColor: t.brand, opacity: busy ? 0.6 : 1 }]}>
             {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{mode === 'login' ? 'Log in' : 'Create account'}</Text>}

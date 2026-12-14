@@ -17,21 +17,21 @@ const fs = require('fs');
 const path = require('path');
 const selfsigned = require('selfsigned');
 
-const DIR = process.env.TLS_DIR || path.join(__dirname, '..', 'data', 'tls');
-const KEY_FILE = path.join(DIR, 'key.pem');
-const CERT_FILE = path.join(DIR, 'cert.pem');
-const META_FILE = path.join(DIR, 'meta.json');
 const VALID_DAYS = 365;
 
 /** Returns { key, cert, created } for the given LAN IPs (plus localhost). */
 async function getCertificate(ips) {
+  const directory = process.env.TLS_DIR || path.join(__dirname, '..', 'data', 'tls');
+  const keyFile = path.join(directory, 'key.pem');
+  const certFile = path.join(directory, 'cert.pem');
+  const metaFile = path.join(directory, 'meta.json');
   const wanted = [...new Set(['127.0.0.1', ...ips])].sort();
   try {
-    const meta = JSON.parse(fs.readFileSync(META_FILE, 'utf8'));
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
     const stillValid = meta.notAfter - Date.now() > 7 * 86400000;
     const coversIps = wanted.every((ip) => meta.ips.includes(ip));
     if (stillValid && coversIps) {
-      return { key: fs.readFileSync(KEY_FILE), cert: fs.readFileSync(CERT_FILE), created: false };
+      return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile), created: false };
     }
   } catch { /* no certificate yet → make one */ }
 
@@ -53,10 +53,10 @@ async function getCertificate(ips) {
     ],
   });
 
-  fs.mkdirSync(DIR, { recursive: true });
-  fs.writeFileSync(KEY_FILE, pems.private);
-  fs.writeFileSync(CERT_FILE, pems.cert);
-  fs.writeFileSync(META_FILE, JSON.stringify({ ips: wanted, notAfter: notAfter.getTime(), fingerprint: pems.fingerprint }));
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(keyFile, pems.private, { mode: 0o600 });
+  fs.writeFileSync(certFile, pems.cert);
+  fs.writeFileSync(metaFile, JSON.stringify({ ips: wanted, notAfter: notAfter.getTime(), fingerprint: pems.fingerprint }));
   return { key: pems.private, cert: pems.cert, created: true };
 }
 

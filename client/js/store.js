@@ -21,7 +21,6 @@ export const state = {
   activeConversationId: null,     // chat open on screen
   connection: { status: 'offline', label: '' },
   outboxCount: 0,                 // messages waiting to be sent
-  lastServerTime: 0,              // newest serverTime we have seen (for "what did I miss?")
   p2p: new Map(),                 // userId → 'connecting' | 'open'  (direct WebRTC link)
   pins: new Map(),                // conversationId → pinnedAt (MY pinned chats, saved on the server)
 };
@@ -31,13 +30,13 @@ export function subscribe(fn) {
   return () => listeners.delete(fn);
 }
 
-// Many changes can happen at once (e.g. 50 missed messages);
-// we redraw only once per animation frame.
+// Apply a batch of changes in one turn. Network updates and their listeners
+// must still run when the browser defers animation frames during a reload.
 let scheduled = false;
 export function notify() {
   if (scheduled) return;
   scheduled = true;
-  requestAnimationFrame(() => {
+  queueMicrotask(() => {
     scheduled = false;
     listeners.forEach((fn) => fn(state));
   });
@@ -84,6 +83,14 @@ export function setConversations(list) {
   list.forEach(upsertConversation);
 }
 
+export function removeConversation(id) {
+  state.conversations.delete(id);
+  state.messages.delete(id);
+  state.unread.delete(id);
+  state.pins.delete(id);
+  notify();
+}
+
 /** Pin (pinnedAt = ms) or unpin (null) a chat on this phone's screen. */
 export function setPinLocal(conversationId, pinnedAt) {
   if (pinnedAt) state.pins.set(conversationId, pinnedAt);
@@ -113,15 +120,17 @@ export function addMessage(msg, { fromOthers = false } = {}) {
   if (!state.messages.has(msg.conversationId)) state.messages.set(msg.conversationId, new Map());
   const box = state.messages.get(msg.conversationId);
   const existing = box.get(msg.messageId);
+  if (existing?.serverTime != null && msg.serverTime == null) return false;
+  const becameServerMessage = existing?.via === 'p2p' && existing.serverTime == null && msg.serverTime != null;
+  const previousReceipts = becameServerMessage ? null : existing;
   box.set(msg.messageId, {
     ...existing,
     ...msg,
-    // Receipts only ever grow: an older copy of the message must not erase them.
-    deliveredTo: union(existing?.deliveredTo, msg.deliveredTo),
-    readBy: union(existing?.readBy, msg.readBy),
+    // Preserve server receipts across stale snapshots. A direct receipt still
+    // needs to be acknowledged through the server if delivery falls back.
+    deliveredTo: union(previousReceipts?.deliveredTo, msg.deliveredTo),
+    readBy: union(previousReceipts?.readBy, msg.readBy),
   });
-
-  if (msg.serverTime && msg.serverTime > state.lastServerTime) state.lastServerTime = msg.serverTime;
 
   const isNew = !existing;
   if (isNew && fromOthers && msg.senderId !== state.me?.id && msg.conversationId !== state.activeConversationId) {
@@ -233,7 +242,7 @@ export function clearAll() {
   state.p2p.clear();
   state.pins.clear();
   state.activeConversationId = null;
-  state.lastServerTime = 0;
+  state.connection = { status: 'offline', label: '' };
   state.outboxCount = 0;
   notify();
 }

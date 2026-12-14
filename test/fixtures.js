@@ -60,19 +60,21 @@ function createEventQueue(retain = () => true) {
   };
 }
 
-async function openWebSocket(baseUrl, { token, cookie, origin, after = 0, retain } = {}) {
+async function openWebSocket(baseUrl, { token, cookie, origin, after = 0, retain, live = false } = {}) {
   const url = new URL('/ws', baseUrl);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  url.searchParams.set('after', after);
+  if (!live) url.searchParams.set('after', after);
   const headers = sessionHeaders({ token, cookie, origin });
   const socket = new WebSocket(url, { headers, handshakeTimeout: DEFAULT_TIMEOUT_MS });
   const queue = createEventQueue(retain);
   const closed = new Promise(resolve => socket.once('close', resolve));
+  if (live) socket.once('open', () => queue.push('ready', {}));
 
   socket.on('message', data => {
     try {
       const value = JSON.parse(data.toString('utf8'));
-      queue.push(value.event, value.event === 'message' ? value.entry : value);
+      if (live) queue.push(value.type, value.type === 'message' ? value.payload : value);
+      else queue.push(value.event, value.event === 'message' ? value.entry : value);
     } catch (error) {
       queue.fail(error);
     }
@@ -88,8 +90,12 @@ async function openWebSocket(baseUrl, { token, cookie, origin, after = 0, retain
       closed,
       next: queue.next,
       request(op, body = {}, { requestId = randomUUID(), timeoutMs } = {}) {
-        const response = queue.next(frame => frame.data.requestId === requestId, timeoutMs);
-        socket.send(JSON.stringify({ ...body, v: 1, op, requestId }), error => {
+        const accepts = live
+          ? frame => (frame.event === 'ack' || frame.event === 'nack') && frame.data.messageId === body.payload?.messageId
+          : frame => frame.data.requestId === requestId;
+        const response = queue.next(accepts, timeoutMs);
+        const request = live ? { type: op, ...body } : { ...body, v: 1, op, requestId };
+        socket.send(JSON.stringify(request), error => {
           if (error) queue.fail(error);
         });
         return response;
@@ -107,7 +113,7 @@ async function openWebSocket(baseUrl, { token, cookie, origin, after = 0, retain
   }
 }
 
-function readEventBlock(block, queue) {
+function readEventBlock(block, queue, live) {
   let event = 'message';
   let id;
   const data = [];
@@ -121,12 +127,15 @@ function readEventBlock(block, queue) {
     if (field === 'id') id = value;
     if (field === 'data') data.push(value);
   }
-  if (data.length) queue.push(event, JSON.parse(data.join('\n')), id);
+  if (!data.length) return;
+  const value = JSON.parse(data.join('\n'));
+  if (live) queue.push(value.type, value.type === 'message' ? value.payload : value);
+  else queue.push(event, value, id);
 }
 
-async function openEventStream(baseUrl, { token, cookie, origin, after = 0, lastEventId, retain } = {}) {
-  const url = new URL('/api/v1/events', baseUrl);
-  url.searchParams.set('after', after);
+async function openEventStream(baseUrl, { token, cookie, origin, after = 0, lastEventId, retain, live = false } = {}) {
+  const url = new URL(live ? '/sse' : '/api/v1/events', baseUrl);
+  if (!live) url.searchParams.set('after', after);
   const headers = { Accept: 'text/event-stream', ...sessionHeaders({ token, cookie, origin }) };
   if (lastEventId !== undefined) headers['Last-Event-ID'] = String(lastEventId);
   const queue = createEventQueue(retain);
@@ -136,6 +145,7 @@ async function openEventStream(baseUrl, { token, cookie, origin, after = 0, last
       queue.fail(new Error(`SSE HTTP ${response.statusCode}`));
       return;
     }
+    if (live) queue.push('ready', {});
 
     let pending = '';
     response.setEncoding('utf8');
@@ -143,7 +153,7 @@ async function openEventStream(baseUrl, { token, cookie, origin, after = 0, last
       const blocks = (pending + chunk).split(/\r?\n\r?\n/u);
       pending = blocks.pop();
       try {
-        for (const block of blocks) readEventBlock(block, queue);
+        for (const block of blocks) readEventBlock(block, queue, live);
       } catch (error) {
         queue.fail(error);
       }

@@ -1,55 +1,85 @@
-# Person B test and measurement evidence
+# Verification and measured results
 
-## Automated and manual checks
+## Automated coverage
 
-The 2026-12-08 pre-PR review passed all 27 tests on Windows with Node.js 26.13.1 and 24.23.0. The suite uses actual HTTP endpoints, WebSocket connections, SSE streams, and SQLite databases with fixture identities and group membership. The committed baseline passed all 13 of its original tests after `npm.cmd ci` from a clean archive. Four new session-revocation and SSE-stall regressions failed against the baseline as expected and passed against the reviewed files.
+| Suite | Result | Evidence scope |
+| --- | --- | --- |
+| Server, core and networking variants | 56 passed | Production account, hashing, wrong-password rejection, restart, authorized replay, WS/POST/SSE, ciphertext, TLS, loss and duplicate checks. Added two socket cleanup regressions covering a silent peer, both stats counts, and communication between surviving clients. Includes the versioned fixture and raw-socket variant suites. |
+| Chromium production browser suite | 30 passed | Playwright desktop and iPhone profiles, mixed-protocol chat, refresh, recovery, stats, queue, encryption, WebRTC, history and simulated microphone. New cases verify exact text under rapid and simultaneous mixed sends, idle and joining clients, private isolation, and exactly-once offline group replay. |
+| WebKit refresh and recovery suite | 23 passed | All WebKit-targeted tests in desktop and iPhone profiles, including both new message integrity and group regressions. The separate Chromium media and integrated performance tests use Chromium-specific setup. |
+| Native | 12 passed | Live server with platform storage and lifecycle interfaces substituted in Node. Covers restart, persisted outbox, group creation, exact encrypted Unicode text, record/cancel/send races, AAC and legacy container handling, and silent-mode playback configuration. |
+| Expo exports | iOS and Android passed | Hermes JavaScript bundle exports. These checks verify bundling. |
+| Production startup | Passed | Ran the root start command's entry point on Windows with a temporary SQLite path. It served the live HTML and `/health` on loopback and responded on a non-loopback IPv4 address. |
 
-| Check | Evidence |
+**121 automated tests passed** on Node.js 26.13.0, Chromium 158.0.8127.108 and Playwright WebKit 27.2, with zero failures or skips. Run server and core with `npm.cmd test`, full Chromium with `npm.cmd test --prefix client/dev`, WebKit with `BROWSER_ENGINE=webkit` and `npm.cmd run test:refresh --prefix client/dev`, and native with `npm.cmd test --prefix mobile`. The earlier integration snapshot also passed a fresh install on Node 24, Expo Doctor 20/20 and the then-current locked production dependency audits. [Browser commands](../client/README.md) · [Native commands and exports](../mobile/README.md)
+
+The server test suppressed control pongs while keeping the test socket open. Production code terminated it and both live counters reflected the close after **6,030 ms** in the complete local run. Other clients continued WS and POST + SSE traffic around the failure. This was the automated loopback result. The team recorded the physical-device timings below.
+
+## Physical-device verification
+
+The team reported successful physical registration and login, private bidirectional messaging, both main transports, automatic offline synchronization, persistent history, group messaging, symmetric encryption, web/native interoperability, voice recording and playback across clients, silent-mode iPhone playback, the updated native recording controls, direct P2P and server-relay fallback, and live server, throughput and protocol-switching statistics.
+
+On the iPhone 13, one observed network return restored messaging through POST + SSE immediately and promoted back to WebSocket about eight seconds later. Before the server heartbeat change, three separate airplane-mode trials took about 25 seconds for the two-account online count to drop from two to one.
+
+The team reported that all remaining functional physical-device tests passed.
+
+| Check | Physical-device result |
 | --- | --- |
-| Start, stop, and isolation after disconnect | All four transport combinations, abrupt WS and SSE closure, continued delivery to surviving sockets, and shared connection capacity passed. The SSE stall regression held a write callback open to model a stalled network write. Startup tests verified cleanup after invalid configuration, an occupied port, and an incompatible SQLite schema. IPv6 loopback startup and repeated shutdown also passed. |
-| Request handling and session security | Malformed JSON, invalid UTF-8, streamed request size, media type, unknown user, sender spoofing, wrong browser origin, and same-origin cookies passed. Revocation during a directory lookup or an HTTP body read prevented writes, and revoked WS and SSE sessions received no new delivery before the next heartbeat. |
-| Audience and encryption envelope | Fixture group sends reached the authorized members, including an offline group member on reconnect. An outsider received no entry and could not ACK it. Ciphertext envelope fields matched exactly after transport. |
-| Reliability | Concurrent WS and POST retries produced one accepted ID and one mailbox row per account. Conflicting reuse returned 409. Offline history and first ACK timestamps survived a server restart. Paged replay preserved order with live traffic. |
-| Storage atomicity | An inserted fanout row failed inside the transaction. The test in `test/mailbox.test.js` confirmed that the message and partial fanout were gone and a retry could succeed. |
-| Live metrics | Active WS and SSE counts, accepted transmissions, duplicates, event totals, and recent rates were checked against fixture traffic. A controlled monotonic clock verified the expiration of rate buckets without changing lifetime totals. |
-| Networking variants | Seven variant tests passed, including two separate direct-peer processes, fragmented and oversized frames, malformed and boundary-size UTF-8 frames, and exclusion of late echo replies from benchmark results. |
-| LAN binding | A clean fixture process bound `0.0.0.0` on an ephemeral port. The laptop retrieved HTTP 200 from `/health` and both chat assets through its current Wi-Fi IPv4 address. |
-| Phone-to-laptop Wi-Fi reachability | On 2026-12-01, Phone 1 and Phone 2 each displayed `{"status":"ok"}` at `http://192.168.1.21:3000/health`. |
-| TLS startup | A loopback client explicitly trusted an ephemeral test certificate, received HTTP 200 over HTTPS, and received `ready` and direct and group deliveries over authenticated WSS. Phone trust configuration remains to be tested. |
-| CLI entry points | The reviewed files were copied to a clean temporary directory and installed with `npm.cmd ci`. `npm.cmd run demo` served the health, fixture login, and chat routes. `npm.cmd start` loaded a temporary asynchronous adapter that served an application route and authorized history. Fixture routes returned 404 in integrated mode. Both processes closed their listeners through the registered shutdown handler using an in-process signal event. |
-| Fixture browser chat | Two separate mobile-sized Chrome contexts loaded `/demo/chat` through the laptop's Wi-Fi IPv4. Invalid login was rejected, WebSocket and POST/SSE exchanged messages in both directions, and two offline messages replayed once in order. The cursor carried over on a transport switch. |
+| Live statistics and throughput | Passed. |
+| WebSocket airplane-mode disconnection detection | Passed in **5.24 s, 6.51 s and 5.00 s**. The mean was **5.58 s**. All three trials met the V1 target of about 10 seconds. |
+| Message encapsulation and special characters | Passed on WebSocket and HTTP POST + SSE. |
+| Rapid consecutive messages | Passed on both protocols with no loss or duplication. |
+| Simultaneous communication on three phones | Passed. |
+| Private conversation isolation | Passed. |
+| Traffic during another client's disconnection | The remaining clients continued communicating. |
 
-Physical phone messaging and automatic recovery, integrated UI deduplication, production account registration and group membership, endpoint encryption and decryption, and the web/native comparison remain open. Run these checks with the team's clients and accounts before the live demo.
+Functional physical testing is complete. The timed five-minute demonstration, team confirmation of the two graded features, and oral defense preparation remain separate tasks. [Demo guide](demo-guide.md) · [Oral defense guide](study-guide.md)
 
-## WebSocket and POST/SSE performance
+Using the same handset and server for unencrypted private WS messaging, Safari measured 23.9 ms mean and 28.0 ms p95 sender-to-server-ACK RTT. React Native in Expo Go measured 45.8 ms mean and 52.2 ms p95. Each client contributed 20 accepted samples. [Conditions, definition and limits](web-vs-native.md)
 
-The 2026-12-08 run used the same Windows host and Node.js 26.13.1 process for clients and server, IPv4 loopback, in-memory SQLite, fixture accounts, and no TLS. The text payload was 256 bytes. Each sender used five warm-up rounds and 60 measured rounds with a four-second delivery deadline per attempt.
+## Production WebSocket and POST/SSE
 
-| Workload | Mode | Mean latency (ms) | p95 latency (ms) | Recipient deliveries/s | Delivery success |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 1 sender–recipient pair | WebSocket | 0.729 | 1.138 | 1,330.460 | 60/60 (100%) |
-| 1 sender–recipient pair | POST/SSE | 2.566 | 4.145 | 383.854 | 60/60 (100%) |
-| 4 simultaneous pairs | WebSocket | 3.385 | 4.684 | 1,175.565 | 240/240 (100%) |
-| 4 simultaneous pairs | POST/SSE | 6.505 | 9.363 | 611.351 | 240/240 (100%) |
-| 8 simultaneous pairs | WebSocket | 5.113 | 6.849 | 1,559.811 | 480/480 (100%) |
-| 8 simultaneous pairs | POST/SSE | 9.725 | 14.316 | 820.148 | 480/480 (100%) |
-| 16 simultaneous pairs | WebSocket | 7.578 | 10.663 | 2,107.054 | 960/960 (100%) |
-| 16 simultaneous pairs | POST/SSE | 13.127 | 17.136 | 1,215.317 | 960/960 (100%) |
-| 32 simultaneous pairs | WebSocket | 16.950 | 23.981 | 1,884.586 | 1,920/1,920 (100%) |
-| 32 simultaneous pairs | POST/SSE | 25.098 | 34.416 | 1,272.619 | 1,920/1,920 (100%) |
-| 3 separate direct sends per round | WebSocket | 1.121 | 1.664 | 2,527.628 | 180/180 (100%) |
-| 3 separate direct sends per round | POST/SSE | 2.057 | 2.777 | 1,331.576 | 180/180 (100%) |
-| 1 group send to 3 recipients per round | WebSocket | 0.719 | 1.111 | 4,068.210 | 180/180 (100%) |
-| 1 group send to 3 recipients per round | POST/SSE | 0.984 | 1.280 | 2,986.164 | 180/180 (100%) |
+Observed December 9, 2026 on Windows, Node.js v26.13.0. Node probes and the production server share IPv4 loopback and one process. There is no Wi-Fi or AP distance in this setup. Each case starts with a fresh file-backed SQLite database, real registration and its own active connections. Both modes use 256 bytes of plaintext, five warm-ups, 60 measurements per sender and a 4,000 ms deadline. TLS is off. Socket setup and registration are excluded.
 
-- **Latency** measures milliseconds from the sender starting a submission to each intended receiver parsing the unique message event. Both timestamps use the same monotonic clock.
-- **Throughput** divides unique recipient deliveries by measured wall-clock seconds. Measurement excludes setup and warm-up.
-- **Delivery success** divides unique recipient events observed before the deadline by the expected number. A sender echo or an acceptance receipt does not count as a recipient delivery.
+| Workload | Mode | Live clients | Mean latency (ms) | p95 (ms) | Recipient deliveries/s | Received/expected |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 private pair | WebSocket | 2 | 2.271 | 3.799 | 431.7 | 60/60 |
+| 1 private pair | POST/SSE | 2 | 2.609 | 3.303 | 378.1 | 60/60 |
+| 1 encrypted private pair | POST/SSE | 2 | 2.922 | 3.892 | 339.8 | 60/60 |
+| 1 encrypted private pair | WebSocket | 2 | 2.040 | 3.208 | 485.2 | 60/60 |
+| 4 private pairs | WebSocket | 8 | 13.452 | 24.699 | 296.7 | 240/240 |
+| 4 private pairs | POST/SSE | 8 | 22.544 | 54.022 | 176.8 | 240/240 |
+| 8 private pairs | POST/SSE | 16 | 25.742 | 41.351 | 308.9 | 480/480 |
+| 8 private pairs | WebSocket | 16 | 17.548 | 21.518 | 455.2 | 480/480 |
+| 16 private pairs | WebSocket | 32 | 33.556 | 44.400 | 476.1 | 960/960 |
+| 16 private pairs | POST/SSE | 32 | 24.324 | 30.392 | 655.8 | 960/960 |
+| 32 private pairs | POST/SSE | 64 | 52.591 | 74.351 | 606.9 | 1920/1920 |
+| 32 private pairs | WebSocket | 64 | 34.238 | 42.066 | 934.0 | 1920/1920 |
+| Direct fanout to 3 | WebSocket | 4 | 3.214 | 4.104 | 914.5 | 180/180 |
+| Direct fanout to 3 | POST/SSE | 4 | 4.183 | 5.027 | 680.2 | 180/180 |
+| Group fanout to 3 | POST/SSE | 4 | 1.688 | 2.101 | 1740.0 | 180/180 |
+| Group fanout to 3 | WebSocket | 4 | 1.214 | 1.435 | 2428.0 | 180/180 |
 
-All 14 cases delivered 8,040 of 8,040 expected recipient events, with no failed submissions. The largest case used 32 concurrent senders and 64 connections. The direct and group fanout tests target the same three recipients. Group sends save two message submissions and use one transaction for all recipients. The benchmark also records connection-ready time and mean sender acceptance RTT in the raw JSON. Late acceptance or delivery observations are excluded even if the timer callback is delayed. Phone Wi-Fi, browser scheduling, file-backed SQLite, and TLS are outside this run.
+- **Latency** measures sender submission to unique recipient event observation on one monotonic clock. For encrypted traffic it includes nonce generation, secretbox sealing and recipient verification/decryption with a preprovisioned key. Sender acceptance RTT is recorded separately in JSON.
+- **Throughput** divides unique recipient deliveries by measured wall-clock seconds, including any waits or timeouts in the interval. **Success** divides those deliveries observed before the deadline by expected recipients. Sender echoes and server storage ACKs are excluded from recipient results.
+- All 8,160 expected events arrived before deadline and all submissions were accepted, giving 100% measured delivery success under this workload. The maximum case had 64 simultaneous connections. Higher concurrency usually increased average latency as submissions shared event-loop and SQLite work, while throughput increased with independent pairs. The 32-client WS/SSE reversal illustrates scheduling and workload variation. These comparisons characterize the measured localhost workload.
+- Group fanout used one send to the same three recipients targeted by three separate private sends. Both delivered 180 events in each mode. The group path achieved about 2.7× the WS and 2.6× the POST/SSE delivery rate in this run.
+- Plain and encrypted workloads used equal input text sizes. Measured WS encrypted latency was slightly lower and POST/SSE slightly higher in this run. These totals combine processing, storage and transport. Differences at this scale do not isolate cryptographic cost.
 
 ```powershell
-node tools/benchmark.js --messages 60 --pairs 1,4,8,16,32 --bytes 256 --warmup 5 --group-size 3 --timeout-ms 4000
+node tools/benchmark.js --messages 60 --pairs 1,4,8,16,32 --bytes 256 --warmup 5 --group-size 3 --timeout-ms 4000 --encryption
 ```
 
-[Machine-readable observations](benchmark-results.json) · [UDP/TCP and peer results](variants.md)
+[Raw core observations](benchmark-results.json) · [Raw-socket UDP/TCP and direct/relay](variants.md) · [Same-phone web/native comparison](web-vs-native.md)
+
+## Browser WebRTC and relay
+
+The browser regression verifies that a direct DataChannel message reaches its intended peer without appearing in server chat history, and survives a reload on that same endpoint. Its optional timing experiment measures the interval from the Playwright dispatch to the receiving browser displaying a bubble, using one observer clock. Results include browser automation, rendering and local scheduling. The selected final run used six preconnected browser profiles, one initially empty private chat per mode, the same input size, three warm-ups and 50 measured sends. Browser was Chromium 158.0.8127.108 on Windows loopback.
+
+| Mode | Recipient bubbles | Mean (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| WebSocket relay | 50/50 | 34.60 | 51.97 |
+| WebRTC direct | 50/50 | 34.37 | 45.52 |
+| Encrypted WebSocket relay | 50/50 | 37.32 | 47.54 |
+
+A second controlled run also delivered every message and measured 33.94, 35.04 and 36.17 ms mean in the same order. Relay and direct changed relative order between the two runs, so the measurements establish no stable performance advantage. Run with `BROWSER_COMPARE_SAMPLES=50` to enable the browser timing workload. The team reported functional direct delivery and fallback on phones. A controlled physical Wi-Fi timing comparison remains a separate experiment.

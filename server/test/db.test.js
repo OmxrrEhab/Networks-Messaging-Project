@@ -5,22 +5,26 @@
  * Run: npm test
  */
 
-const { test } = require('node:test');
+const { after, before, test } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 
-// db.js opens its database as soon as it is loaded, so point it at a temp file first.
-process.env.DB_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-db-')), 'unit.db');
-const db = require('../src/db');
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-db-'));
+const databaseFile = path.join(temp, 'unit.db');
+const db = require('../src/db').openDatabase(databaseFile);
+after(() => {
+  db.close();
+  fs.rmSync(temp, { recursive: true, force: true });
+});
 
-const register = (username) => db.register({ username, password: 'secret1', displayName: username }).user;
-const alice = register('alice');
-const bob = register('bob');
-const carol = register('carol');
-const dave = register('dave');
+let alice, bob, carol, dave;
+before(async () => {
+  const users = await Promise.all(['alice', 'bob', 'carol', 'dave'].map((username) => db.register({ username, password: 'secret1' })));
+  [alice, bob, carol, dave] = users.map(({ user }) => user);
+});
 
 /** A message payload as the phone sends it. */
 const payload = (conversationId, text = 'hi', messageId = crypto.randomUUID()) =>
@@ -29,18 +33,20 @@ const payload = (conversationId, text = 'hi', messageId = crypto.randomUUID()) =
 /** Asserts that fn throws a ClientError with this HTTP status. */
 const throwsStatus = (fn, status) =>
   assert.throws(fn, (err) => err instanceof db.ClientError && err.status === status);
+const rejectsStatus = (fn, status) =>
+  assert.rejects(fn, (err) => err instanceof db.ClientError && err.status === status);
 
 // ---------- accounts ----------
 
-test('passwords are stored as salted hashes, never as text', () => {
-  const { user, token } = db.register({ username: 'hashcheck', password: 'secret1' });
-  db.register({ username: 'hashtwin', password: 'secret1' }); // same password, different user
+test('passwords are stored as salted hashes, never as text', async () => {
+  const { user, token } = await db.register({ username: 'hashcheck', password: 'secret1' });
+  await db.register({ username: 'hashtwin', password: 'secret1' }); // same password, different user
   assert.equal(db.userFromToken(token).id, user.id);
   assert.ok(!('password_hash' in user) && !('salt' in user), 'user object must not leak the hash');
 
   // Look at the raw rows in the database file.
   const { DatabaseSync } = require('node:sqlite');
-  const raw = new DatabaseSync(process.env.DB_FILE, { readOnly: true });
+  const raw = new DatabaseSync(databaseFile, { readOnly: true });
   const [a, b] = raw.prepare("SELECT password_hash, salt FROM users WHERE username IN ('hashcheck', 'hashtwin')").all();
   raw.close();
   assert.ok(!a.password_hash.includes('secret1'), 'plain password must not be stored');
@@ -48,18 +54,18 @@ test('passwords are stored as salted hashes, never as text', () => {
   assert.notEqual(a.password_hash, b.password_hash, 'same password, different salt -> different hash');
 });
 
-test('usernames are unique and case-insensitive; bad input is refused', () => {
-  throwsStatus(() => db.register({ username: 'ALICE', password: 'secret1' }), 409);
-  throwsStatus(() => db.register({ username: 'a', password: 'secret1' }), 400);
-  throwsStatus(() => db.register({ username: 'has space', password: 'secret1' }), 400);
-  throwsStatus(() => db.register({ username: 'shortpw', password: '12345' }), 400);
+test('usernames are unique and case-insensitive; bad input is refused', async () => {
+  await rejectsStatus(() => db.register({ username: 'ALICE', password: 'secret1' }), 409);
+  await rejectsStatus(() => db.register({ username: 'a', password: 'secret1' }), 400);
+  await rejectsStatus(() => db.register({ username: 'has space', password: 'secret1' }), 400);
+  await rejectsStatus(() => db.register({ username: 'shortpw', password: '12345' }), 400);
 });
 
-test('login checks the password; logout ends only that session', () => {
-  throwsStatus(() => db.login({ username: 'alice', password: 'wrong!!' }), 401);
-  throwsStatus(() => db.login({ username: 'nobody', password: 'secret1' }), 401);
-  const first = db.login({ username: 'Alice', password: 'secret1' });
-  const second = db.login({ username: 'alice', password: 'secret1' });
+test('login checks the password; logout ends only that session', async () => {
+  await rejectsStatus(() => db.login({ username: 'alice', password: 'wrong!!' }), 401);
+  await rejectsStatus(() => db.login({ username: 'nobody', password: 'secret1' }), 401);
+  const first = await db.login({ username: 'Alice', password: 'secret1' });
+  const second = await db.login({ username: 'alice', password: 'secret1' });
   db.logout(first.token);
   assert.equal(db.userFromToken(first.token), null);
   assert.equal(db.userFromToken(second.token).id, alice.id);
@@ -137,9 +143,11 @@ test('receipts: read implies delivered, the sender is ignored, and ticks show up
   const { message } = db.storeMessage(carol, payload(chat.id, 'did you see this?'));
   const before = message.serverTime;
 
-  assert.deepEqual(db.storeReceipt(carol.id, chat.id, [message.messageId], 'read'), [], 'sender cannot tick own message');
-  assert.deepEqual(db.storeReceipt(dave.id, chat.id, [message.messageId], 'read'), [message.messageId]);
-  assert.deepEqual(db.storeReceipt(dave.id, chat.id, [message.messageId], 'read'), [], 'no change the second time');
+  assert.deepEqual(db.storeReceipt(carol.id, chat.id, [message.messageId], 'read').confirmed, [], 'sender cannot tick own message');
+  assert.deepEqual(db.storeReceipt(dave.id, chat.id, [message.messageId], 'read').changed, [message.messageId]);
+  const retry = db.storeReceipt(dave.id, chat.id, [message.messageId], 'read');
+  assert.deepEqual(retry.changed, [], 'no change the second time');
+  assert.deepEqual(retry.confirmed, [message.messageId], 'a lost acknowledgement can be recovered');
 
   const [updated] = db.missedSince(carol.id, before); // Carol reconnects: her tick changed
   assert.equal(updated.messageId, message.messageId);

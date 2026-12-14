@@ -1,59 +1,32 @@
-# Web application vs native mobile application
+# Web and native comparison
 
-Additional feature 4: the same chat client built twice.
+## Physical iPhone 13 results
 
-| | Web app (`client/`) | Native app (`mobile/`) |
-|---|---|---|
-| Technology | HTML + CSS + JavaScript modules, no framework | React Native (Expo SDK 58), JavaScript + JSX |
-| UI is drawn by | the phone's **browser** (DOM + CSS) | the phone's **own UI toolkit** (Android Views / iOS UIKit) |
-| How users get it | open `http://<laptop-ip>:3000`, nothing to install | install Expo Go, scan a QR code (or build an APK with EAS) |
-| Updates | reload the page | reload in Expo Go (a store app would need a new release) |
-| Server, protocol, data | same server, same `/ws` WebSocket frames, same database | ← identical |
-| Storage on the phone | `localStorage` | `AsyncStorage` |
-| Background / foreground | `visibilitychange` event | `AppState` events |
-| Back button | browser history (`pushState` / `popstate`) | Android `BackHandler` |
-| Plain-`http` crypto | TweetNaCl (WebCrypto needs https) | not implemented (encrypted messages show 🔒) |
-| Extra features | SSE protocol, P2P (WebRTC), E2E encryption, groups | – |
+A team member tested both clients on the same physical iPhone 13 against the same messaging server. Both used WebSocket for private messaging with message encryption disabled. The web client ran in Safari. The React Native client ran in Expo Go. Native application functionality and live server statistics were also verified on the same handset.
 
-## What we measure (and how, so the numbers are comparable)
+| Client | Accepted RTT samples | Mean RTT (ms) | p95 RTT (ms) |
+| --- | ---: | ---: | ---: |
+| Web · Safari | 20 | 23.9 | 28.0 |
+| Native · React Native in Expo Go | 20 | 45.8 | 52.2 |
 
-Both apps record the **same metrics in the same way**, and both export the same CSV columns
-(`type,at,protocol,chatType,encrypted,ms`), so the two files can be pasted into one spreadsheet.
+In this run, Safari's mean RTT was 21.9 ms lower. Relative to the native mean, the reduction was approximately **47.8%**, calculated as `(45.8 − 23.9) / 45.8 × 100`. The figures are the tester's reported summary statistics.
 
-| Metric | Definition | Web app | Native app |
-|---|---|---|---|
-| **RTT** | Send pressed → server `ack` received, same phone clock | Settings → Performance (`ws` rows) | 📊 Stats (`native-ws` rows) |
-| **Startup** | app start → chat list ready, when opened with a saved login | `performance.now()` at chat list (from navigation start, **includes downloading the page over Wi-Fi**) | from our JS starting (`src/startTime.js`) to chat list (**bundle is already on the phone**) |
+## Measurement and limits
 
-> The startup baselines differ on purpose: each measures what that kind of app really costs the user.
-> The web app downloads itself every time; the native app is installed. Say this in the report.
+- Each client measures elapsed milliseconds on its own monotonic clock from the first WebSocket dispatch through receipt and processing of the server's storage acknowledgement. The samples cover successful first sends with a nonduplicate acceptance. The interval includes transport, server persistence and client-side acknowledgement handling. Outbox waiting, recipient delivery, read receipts and startup are outside the interval.
+- The mean is the arithmetic average. Both clients calculate the empirical p95 by nearest rank, which is the 19th value in the sorted set of 20. The browser rounds each recorded RTT to 0.1 ms. The native client retains the elapsed value before display formatting. [Browser metrics](../client/js/metrics.js) · [Native metrics](../mobile/src/metrics.js)
+- Each client contributed 20 reported samples on one handset. Per-message readings, total attempted sends, payload size, run order, warm-ups, software versions, TLS setting and Wi-Fi details were unreported. The observed difference reflects the full measured setup, including both client environments.
+- Expo Go runs the React Native app in a development host. The native figures apply to that configuration. A standalone release build, other devices, and startup performance would require separate measurements. [Expo development builds FAQ](https://docs.expo.dev/develop/development-builds/faq/)
 
-### Procedure (fill in the table below)
+The production loopback benchmark reports sender-to-recipient latency under controlled host workloads. See its separate measurement definition and results. [Verification and measured results](verification.md)
 
-1. Start `server/` on the laptop. Use **one phone** for both apps, on the same Wi-Fi, close to the router.
-2. **Web**: open the page, Settings → Protocol **WebSocket**, Performance → Reset. Send 100 messages in a
-   private chat (someone else online). Reload the page 10 times while logged in (startup samples). Download CSV.
-3. **Native**: open the app in Expo Go, 📊 → Reset. Send 100 messages in the same chat. Fully close and
-   reopen the app 10 times (startup samples). Share CSV.
-4. Optional: watch battery / memory with the phone's developer options while each app is open for 5 minutes.
+The browser renders HTML and CSS and stores its queue in browser storage. The React Native app renders platform components, stores its outbox in AsyncStorage and uses SecureStore for sessions and conversation secrets. Both use the same production WebSocket message frames. [Browser](../client/README.md) · [Native](../mobile/README.md)
 
-### Results
+## Repeat the comparison
 
-| Measure | Web app | Native app |
-|---|---:|---:|
-| RTT average (ms) | | |
-| RTT p95 (ms) | | |
-| Startup average (ms) | | |
-| Startup p95 (ms) | | |
-| Install / first-open effort | open a URL | install Expo Go + scan QR |
-| Feels (scrolling, keyboard) | | |
+1. Use one phone, the same server and recipient, and the same private conversation for both clients. Select web WebSocket with peer mode off, disable message encryption and keep both clients foregrounded during their measured sends.
+2. For a repeat with a fixed workload, use identical 256-byte ASCII payloads and five warm-up sends per app. Keep network settings and TLS mode identical. Record the OS, Safari and Expo versions, AP distance, send order and interruptions.
+3. Clear performance stats. Send three matched blocks of 20 messages per client, alternating which client goes first. Wait for the storage acknowledgement before sending again. Record missed acknowledgements and retries, then export the browser and native CSV data.
+4. Filter to private, unencrypted WebSocket RTT samples. Report the attempted and measured counts, mean and p95. Measure startup in a separate experiment and label browser navigation-to-chat-list and native JS-start-to-chat-list separately.
 
-## Things to discuss in the report
-
-- **The network part is identical**: same TCP connection, same WebSocket frames, same server. RTT
-  differences come from the app side: the JS engine (browser V8 vs Hermes), the UI thread, and React's re-render cost.
-- **The UI part is where they differ**: the native app uses real native lists (`FlatList`, recycled rows)
-  and native text input. The web app redraws DOM nodes. On a long chat, native scrolling usually stays smoother.
-- **Reach vs integration**: the web app works on any phone instantly. The native app can use OS features
-  (push notifications, background tasks, contacts) that a page served over plain `http` can't.
-- **Cost**: two codebases. Sharing logic (protocol, store) between them is possible because both are JavaScript.
+To examine Wi-Fi proximity, repeat the same block at marked near and far positions with the same server location, phone, access point, payload and transport. Record the distances and the delivery and RTT sample counts at each position.

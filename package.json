@@ -2,16 +2,16 @@
   "name": "networks-messaging-project",
   "version": "1.0.0",
   "private": true,
-  "description": "CSEN 503 real-time messaging server",
+  "description": "CSEN 503 real-time LAN messaging system",
   "type": "commonjs",
   "engines": { "node": ">=24" },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server.js",
+    "start": "node --env-file-if-exists=.env server/src/server.js",
     "demo": "node --env-file-if-exists=.env tools/demo-server.js",
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js server/test/*.test.js",
     "benchmark": "node tools/benchmark.js",
     "benchmark:udp-tcp": "node tools/variants/compare.js udp-tcp",
     "benchmark:p2p": "node tools/variants/compare.js p2p-relay"
   },
-  "dependencies": { "ws": "^8.23.0" }
+  "dependencies": { "selfsigned": "^5.5.0", "ws": "^8.23.0" }
 }

@@ -22,7 +22,9 @@
     },
     "plugins": [
       "expo-audio",
-      "expo-asset"
+      "expo-asset",
+      "expo-secure-store",
+      "expo-status-bar"
     ]
   }
 }

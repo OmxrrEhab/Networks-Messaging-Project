@@ -31,27 +31,38 @@
 const net = require('net');
 const dgram = require('dgram');
 const fs = require('fs');
+const { once } = require('node:events');
+const { parseArgs } = require('node:util');
 
 /* ---------------- arguments ---------------- */
 
-// positional words (server / client / host) and --name value options
-const positional = [];
-const options = {};
-for (let i = 2; i < process.argv.length; i++) {
-  const arg = process.argv[i];
-  if (!arg.startsWith('--')) positional.push(arg);
-  else if (i + 1 < process.argv.length && !process.argv[i + 1].startsWith('--')) options[arg.slice(2)] = process.argv[++i];
-  else options[arg.slice(2)] = true;
+const { positionals: [mode, host], values: options } = parseArgs({
+  allowPositionals: true,
+  options: {
+    port: { type: 'string', default: '5050' },
+    bind: { type: 'string', default: '0.0.0.0' },
+    count: { type: 'string', default: '500' },
+    interval: { type: 'string', default: '10' },
+    size: { type: 'string', default: '256' },
+    burst: { type: 'string', default: '5000' },
+    nagle: { type: 'boolean' },
+    csv: { type: 'string' },
+  },
+});
+function integerOption(name, min, max) {
+  const value = Number(options[name]);
+  if (!/^\d+$/.test(options[name]) || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`--${name} must be an integer from ${min} to ${max}`);
+  }
+  return value;
 }
-const [mode, host] = positional;
-const opt = (name, fallback) => options[name] ?? fallback;
-const PORT = Number(opt('port', 5050));
-const COUNT = Number(opt('count', 500));
-const INTERVAL = Number(opt('interval', 10));
-const SIZE = Math.max(16, Math.min(Number(opt('size', 256)), 60000));
-const BURST = Number(opt('burst', 5000));
-const NAGLE = opt('nagle', false) === true;
-const CSV = opt('csv', null);
+const PORT = integerOption('port', 1, 65535);
+const COUNT = integerOption('count', 1, 10000);
+const INTERVAL = integerOption('interval', 0, 10000);
+const SIZE = integerOption('size', 16, 60000);
+const BURST = integerOption('burst', 1, 50000);
+const NAGLE = options.nagle;
+const CSV = options.csv;
 const LOSS_TIMEOUT_MS = 1000; // a UDP echo later than this counts as lost
 
 /*
@@ -78,12 +89,13 @@ function frame(buf) {
 }
 
 /** Split a TCP byte stream back into messages. */
-function deframer(onMessage) {
+function deframer(onMessage, onInvalid) {
   let pending = Buffer.alloc(0);
   return (chunk) => {
     pending = Buffer.concat([pending, chunk]);
     while (pending.length >= 4) {
       const len = pending.readUInt32BE(0);
+      if (len < 16 || len > 60000) return onInvalid();
       if (pending.length < 4 + len) break;
       onMessage(pending.subarray(4, 4 + len));
       pending = pending.subarray(4 + len);
@@ -93,22 +105,32 @@ function deframer(onMessage) {
 
 /* ---------------- server: echo everything back ---------------- */
 
-function runServer() {
+async function runServer() {
   const tcp = net.createServer((socket) => {
     socket.setNoDelay(true);
-    socket.on('data', deframer((msg) => socket.write(frame(msg))));
+    socket.on('data', deframer((msg) => {
+      if (!socket.write(frame(msg)) && !socket.isPaused()) {
+        socket.pause();
+        socket.once('drain', () => socket.resume());
+      }
+    }, () => socket.destroy()));
     socket.on('error', () => {});
   });
-  tcp.listen(PORT, '0.0.0.0');
-
   const udp = dgram.createSocket('udp4');
-  udp.on('message', (msg, from) => udp.send(msg, from.port, from.address));
-  udp.bind(PORT, '0.0.0.0');
+  udp.on('message', (msg, from) => {
+    if (msg.length >= 16 && msg.length <= 60000) udp.send(msg, from.port, from.address, () => {});
+  });
+  const ready = Promise.all([once(tcp, 'listening'), once(udp, 'listening')]);
+  tcp.listen(PORT, options.bind);
+  udp.bind(PORT, options.bind);
+  await ready;
 
   const ips = Object.values(require('os').networkInterfaces()).flat()
     .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
-  console.log(`Echo server on TCP + UDP port ${PORT}. On the other computer run:`);
-  for (const ip of ips) console.log(`  node bench/udp-tcp.js client ${ip} --port ${PORT}`);
+  console.log(`Echo server on TCP + UDP ${options.bind}:${PORT}. Client command:`);
+  for (const ip of options.bind === '0.0.0.0' ? ips : [options.bind]) {
+    console.log(`  node server/bench/udp-tcp.js client ${ip} --port ${PORT}`);
+  }
 }
 
 /* ---------------- client transports (same interface for both) ---------------- */
@@ -123,8 +145,10 @@ async function openTcp() {
   const setupMs = Number(process.hrtime.bigint() - started) / 1e6;
   socket.setNoDelay(!NAGLE);
   const t = { name: NAGLE ? 'TCP (Nagle on)' : 'TCP', setupMs, onMessage: () => {} };
-  socket.on('data', deframer((msg) => t.onMessage(msg)));
-  t.send = (buf) => socket.write(frame(buf));
+  socket.on('data', deframer((msg) => t.onMessage(msg), () => socket.destroy()));
+  t.send = (buf) => new Promise((resolve, reject) => {
+    socket.write(frame(buf), (error) => error ? reject(error) : resolve());
+  });
   t.close = () => socket.destroy();
   return t;
 }
@@ -132,10 +156,15 @@ async function openTcp() {
 async function openUdp() {
   const socket = dgram.createSocket('udp4');
   socket.connect(PORT, host); // only filters / sets the default peer: no packets are exchanged
-  await new Promise((resolve) => socket.once('connect', resolve));
+  await new Promise((resolve, reject) => {
+    socket.once('connect', resolve);
+    socket.on('error', reject);
+  });
   const t = { name: 'UDP', setupMs: 0, onMessage: () => {} };
   socket.on('message', (msg) => t.onMessage(msg));
-  t.send = (buf) => new Promise((resolve) => socket.send(buf, () => resolve()));
+  t.send = (buf) => new Promise((resolve, reject) => {
+    socket.send(buf, (error) => error ? reject(error) : resolve());
+  });
   t.close = () => socket.close();
   return t;
 }
@@ -150,18 +179,20 @@ async function pingTest(t) {
   const sentAt = new Map();
   const rtts = [];
   t.onMessage = (buf) => {
+    if (buf.length !== SIZE) return;
     const { test, seq } = readMessage(buf);
     if (test !== TEST.ping || !sentAt.has(seq)) return;
-    rtts.push({ seq, rtt: now() - sentAt.get(seq) });
+    const rtt = now() - sentAt.get(seq);
+    if (rtt <= LOSS_TIMEOUT_MS) rtts.push({ seq, rtt });
     sentAt.delete(seq); // a duplicate echo is ignored
   };
   for (let seq = 0; seq < COUNT; seq++) {
     sentAt.set(seq, now());
-    t.send(makeMessage(TEST.ping, seq));
+    await t.send(makeMessage(TEST.ping, seq));
     await sleep(INTERVAL);
   }
   await sleep(LOSS_TIMEOUT_MS); // wait for the last echoes; whatever is still missing is lost
-  return { rtts, lost: sentAt.size };
+  return { rtts, lost: COUNT - rtts.length };
 }
 
 /** Burst: send BURST messages back-to-back, measure how long until the echoes stop. */
@@ -170,22 +201,34 @@ async function burstTest(t) {
   let outOfOrder = 0;
   let lastSeq = -1;
   let lastArrival = 0;
+  let lastSend = 0;
+  const sentAt = new Map();
   t.onMessage = (buf) => {
+    if (buf.length !== SIZE) return;
     const { test, seq } = readMessage(buf);
-    if (test !== TEST.burst) return;
+    if (test !== TEST.burst || !sentAt.has(seq)) return;
+    const arrivedAt = now();
+    const elapsed = arrivedAt - sentAt.get(seq);
+    sentAt.delete(seq);
+    if (elapsed > LOSS_TIMEOUT_MS) return;
     received++;
     if (seq < lastSeq) outOfOrder++;
     lastSeq = Math.max(lastSeq, seq);
-    lastArrival = now();
+    lastArrival = arrivedAt;
   };
   const start = now();
-  for (let seq = 0; seq < BURST; seq++) {
-    const r = t.send(makeMessage(TEST.burst, seq));
-    if (seq % 256 === 255) await r; // let the event loop breathe (and UDP drain its buffer)
+  for (let offset = 0; offset < BURST; offset += 256) {
+    const batch = [];
+    for (let seq = offset; seq < Math.min(offset + 256, BURST); seq++) {
+      lastSend = now();
+      sentAt.set(seq, lastSend);
+      batch.push(t.send(makeMessage(TEST.burst, seq)));
+    }
+    await Promise.all(batch);
   }
-  // wait until all came back, or nothing arrived for LOSS_TIMEOUT_MS
-  while (received < BURST && now() - Math.max(lastArrival, start) < LOSS_TIMEOUT_MS) await sleep(20);
-  const seconds = ((received === BURST ? lastArrival : lastArrival || now()) - start) / 1000;
+  const deadline = lastSend + LOSS_TIMEOUT_MS;
+  while (received < BURST && now() < deadline) await sleep(10);
+  const seconds = ((received === BURST ? lastArrival : deadline) - start) / 1000;
   return {
     received,
     lost: BURST - received,
@@ -200,7 +243,7 @@ async function burstTest(t) {
 function summarize(values) {
   if (values.length === 0) return { avg: NaN, p50: NaN, p95: NaN, max: NaN, jitter: NaN };
   const sorted = [...values].sort((a, b) => a - b);
-  const pick = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  const pick = (q) => sorted[Math.ceil(q * sorted.length) - 1];
   // jitter = mean difference between consecutive RTTs (like RFC 3550, without smoothing)
   let jitter = 0;
   for (let i = 1; i < values.length; i++) jitter += Math.abs(values[i] - values[i - 1]);
@@ -225,13 +268,16 @@ async function runClient() {
   const results = [];
   for (const open of [openTcp, openUdp]) {
     const t = await open();
-    process.stdout.write(`${t.name}: ping-pong… `);
-    const ping = await pingTest(t);
-    process.stdout.write('burst… ');
-    const burst = await burstTest(t);
-    t.close();
-    console.log('done');
-    results.push({ name: t.name, setupMs: t.setupMs, ping, burst, rtt: summarize(ping.rtts.map((r) => r.rtt)) });
+    try {
+      process.stdout.write(`${t.name}: ping-pong… `);
+      const ping = await pingTest(t);
+      process.stdout.write('burst… ');
+      const burst = await burstTest(t);
+      console.log('done');
+      results.push({ name: t.name, setupMs: t.setupMs, ping, burst, rtt: summarize(ping.rtts.map((r) => r.rtt)) });
+    } finally {
+      t.close();
+    }
   }
 
   console.log('\n| Measure | ' + results.map((r) => r.name).join(' | ') + ' |');
@@ -257,8 +303,9 @@ async function runClient() {
   }
 }
 
-if (mode === 'server') runServer();
-else if (mode === 'client') runClient().catch((err) => { console.error(err.message); process.exit(1); });
+const fail = (error) => { console.error(error.message); process.exit(1); };
+if (mode === 'server') runServer().catch(fail);
+else if (mode === 'client') runClient().catch(fail);
 else {
   console.log('Usage:\n  node bench/udp-tcp.js server [--port 5050]\n  node bench/udp-tcp.js client <server IP> [options]   (see top of this file)');
   process.exit(1);

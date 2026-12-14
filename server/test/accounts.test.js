@@ -31,7 +31,10 @@ before(async () => {
 });
 
 after(() => new Promise((resolve) => {
-  server.on('exit', resolve);
+  server.on('exit', () => {
+    fs.rmSync(TMP, { recursive: true, force: true });
+    resolve();
+  });
   server.kill();
 }));
 
@@ -75,9 +78,9 @@ test('passwords shorter than 6 characters are refused', async () => {
 test('logout ends the token and closes its WebSocket and SSE connections', async () => {
   const { body: { token } } = await call('POST', '/api/register', null, { username: 'leaver', password: 'secret1' });
 
-  const ws = new WebSocket(`ws://localhost:${PORT}/ws?token=${token}`);
+  const ws = new WebSocket(`ws://localhost:${PORT}/ws`, { headers: { Authorization: `Bearer ${token}` } });
   await new Promise((resolve, reject) => ws.once('open', resolve).once('error', reject));
-  const sse = await fetch(`${BASE}/sse?token=${token}`);
+  const sse = await fetch(`${BASE}/sse`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(sse.status, 200);
 
   const wsClosed = closeCodeOf(ws);
@@ -105,7 +108,7 @@ test('logging out one device leaves the same user\'s other login working', async
   const phone1 = (await call('POST', '/api/login', null, { username: 'twophones', password: 'secret1' })).body.token;
   const phone2 = (await call('POST', '/api/login', null, { username: 'twophones', password: 'secret1' })).body.token;
 
-  const ws2 = new WebSocket(`ws://localhost:${PORT}/ws?token=${phone2}`);
+  const ws2 = new WebSocket(`ws://localhost:${PORT}/ws`, { headers: { Authorization: `Bearer ${phone2}` } });
   await new Promise((resolve, reject) => ws2.once('open', resolve).once('error', reject));
   const ws2Closed = closeCodeOf(ws2, 800);
 

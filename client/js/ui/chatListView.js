@@ -18,6 +18,7 @@ const LONG_PRESS_MS = 500;
 export function createChatListView({ onOpen, onNewChat, onNewGroup, onSettings }) {
   let filter = 'all'; // 'all' | 'private' | 'group'
   let search = '';
+  let forUser = null;
   // After a long-press opened the pin menu, ignore the tap that ends it.
   // Kept here (not on the row) because rows are re-drawn on every change.
   let ignoreTapsUntil = 0;
@@ -61,6 +62,12 @@ export function createChatListView({ onOpen, onNewChat, onNewGroup, onSettings }
   }
 
   function update() {
+    if (state.me !== forUser) {
+      forUser = state.me;
+      filter = 'all';
+      search = '';
+      searchBox.value = '';
+    }
     meName.textContent = state.me ? `as ${state.me.displayName}` : '';
     chips.forEach((c) => c.classList.toggle('active', c.dataset.filter === filter));
 

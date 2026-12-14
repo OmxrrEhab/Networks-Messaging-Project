@@ -9,6 +9,7 @@
 import { h, replaceChildren, avatar, toast } from './dom.js';
 import { state } from '../store.js';
 import { CONFIG } from '../config.js';
+import { api } from '../api.js';
 import { PROTOCOLS } from '../transport/transport.js';
 import { getProtocol, switchProtocol, simulateDrop } from '../messaging.js';
 import { metrics } from '../metrics.js';
@@ -20,10 +21,15 @@ export function createSettingsView({ onBack, onLogout }) {
   const profile = h('div', { class: 'profile' });
   const protocolSelect = h(
     'select',
-    { onchange: (e) => { switchProtocol(e.target.value); toast(`Switched to ${PROTOCOLS[e.target.value]}`); } },
+    { 'aria-label': 'Messaging protocol', onchange: (e) => switchProtocol(e.target.value) },
     Object.entries(PROTOCOLS).map(([value, label]) => h('option', { value }, label))
   );
   const statsTable = h('table', { class: 'stats' });
+  const serverStats = h('table', { class: 'stats' });
+  const serverStatus = h('p', { class: 'muted', role: 'status' });
+  let polling = null;
+  let pollGeneration = 0;
+  let loading = false;
   const p2pToggle = h('input', {
     type: 'checkbox',
     role: 'switch',
@@ -77,15 +83,62 @@ export function createSettingsView({ onBack, onLogout }) {
         protocolSelect),
       h('div', { class: 'card' },
         h('h3', {}, 'Performance (this phone)'),
-        h('p', { class: 'muted' }, 'RTT = time from Send until the server confirms (ack).'),
+        h('p', { class: 'muted' }, 'RTT measures the first transmission until the server or direct peer acknowledges it. Retries are excluded.'),
         statsTable,
         h('div', { class: 'row-buttons' },
           h('button', { class: 'btn', onclick: downloadCsv }, 'Download CSV'),
           h('button', { class: 'btn', onclick: () => { metrics.reset(); update(); } }, 'Reset'))),
+      CONFIG.MODE === 'live' ? h('div', { class: 'card' },
+        h('h3', {}, 'Live server statistics'),
+        serverStatus,
+        serverStats) : null,
       mockTools,
       h('button', { class: 'btn danger wide', onclick: onLogout }, 'Log out'),
       h('p', { class: 'muted center' }, `Mode: ${CONFIG.MODE}`))
   );
+
+  async function refreshServerStats() {
+    if (loading) return;
+    const generation = pollGeneration;
+    loading = true;
+    try {
+      const stats = await api.getStats();
+      if (pollGeneration !== generation) return;
+      const rates = stats.last60Seconds;
+      const rows = [
+        ['Open connections', stats.openConnections],
+        ['WebSocket connections', stats.activeConnections?.ws],
+        ['SSE connections', stats.activeConnections?.sse],
+        ['Online users', stats.onlineUsers],
+        ['Accepted messages', stats.messagesSinceStart],
+        ['Delivery events per second (last 60 s)', rates?.deliveredPerSecond],
+        ['Accepted messages per second (last 60 s)', rates?.acceptedPerSecond],
+        ['Messages in database', stats.storage?.storedMessages],
+      ];
+      replaceChildren(serverStats, rows.filter(([, value]) => value !== undefined).map(([name, value]) =>
+        h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, value))));
+      serverStatus.textContent = '';
+    } catch {
+      if (pollGeneration === generation) serverStatus.textContent = 'Server statistics unavailable. Retrying…';
+    } finally {
+      if (pollGeneration === generation) loading = false;
+    }
+  }
+
+  function enter() {
+    if (CONFIG.MODE !== 'live') return;
+    serverStatus.textContent = 'Loading…';
+    refreshServerStats();
+    polling = setInterval(refreshServerStats, 2000);
+  }
+
+  function exit() {
+    clearInterval(polling);
+    polling = null;
+    pollGeneration++;
+    loading = false;
+    replaceChildren(serverStats);
+  }
 
   function downloadCsv() {
     const blob = new Blob([metrics.toCsv()], { type: 'text/csv' });
@@ -114,5 +167,5 @@ export function createSettingsView({ onBack, onLogout }) {
     );
   }
 
-  return { el, update };
+  return { el, update, enter, exit };
 }

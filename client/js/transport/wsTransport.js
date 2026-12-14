@@ -1,111 +1,312 @@
 /**
- * wsTransport.js — Protocol 1: WebSocket.
- *
- * Picture a phone call that stays open: one TCP connection, both sides
- * can talk at any time. Each "sentence" is one JSON text frame.
- *
- *   phone → server : { type:'message', payload:{...message} }
- *   server → phone : { type:'ack', messageId, serverTime }
- *   server → phone : { type:'message', payload:{...} }        (someone else's message)
- *   server → phone : { type:'conversation', payload:{...} }   (you were added to a chat)
- *   phone → server : { type:'receipt', status, conversationId, messageIds }  (I got / saw these)
- *   server → phone : { type:'receipt', status, conversationId, messageIds, userId }
- *
- * If the connection drops we try again after 0.5s, 1s, 2s, 4s, 8s, 8s...
- * ("exponential back-off") so we don't flood the server.
+ * A browser WebSocket's readyState does not prove that the server is reachable.
+ * Verify the path on open and on resume, and keep one bounded attempt at a time.
  */
 
 import { CONFIG } from '../config.js';
 import { BaseTransport } from './baseTransport.js';
+import { reportTransport } from './diagnostics.js';
+import { uuid } from '../ui/dom.js';
+
+const clientId = uuid(); // One ID per document, including across protocol switches.
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const PROBE_TIMEOUT_MS = 900;
+const HEARTBEAT_MS = 10000;
+const WAKE_CHECK_MS = 1000;
+const SUSPENSION_GAP_MS = 2500;
+const WAKE_COALESCE_MS = 500;
+const WINDOW_LIFECYCLE_EVENTS = ['focus', 'pagehide', 'pageshow'];
 
 export class WebSocketTransport extends BaseTransport {
-  constructor(token) {
+  constructor(userId) {
     super();
-    this.token = token;
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    const query = new URLSearchParams({ user: userId, clientId });
+    this.url = `${scheme}://${location.host}${CONFIG.WS_PATH}?${query}`;
     this.label = 'WebSocket';
-    this.socket = null;
+    this.protocol = 'ws';
+    this.onAttemptFailed = () => {};
+    this.connection = null;
+    this.attemptNumber = 0;
     this.retryDelay = CONFIG.RECONNECT_MIN_MS;
     this.retryTimer = null;
-    this.stopped = false;
+    this.stopped = true;
+    this.recoveryUsed = false;
+    this.lastRecoveryAt = -Infinity;
+    this.onNetworkChange = (event) => {
+      this.reportedOnline = navigator.onLine;
+      if (event.type === 'online' && !this.networkOffline) this.recover();
+      else this.setNetworkOffline(event.type === 'offline');
+    };
+    this.onLifecycle = (event) => {
+      if (event.type === 'pagehide' || document.visibilityState === 'hidden') {
+        this.wasHidden = true;
+        this.recoveryUsed = false;
+      } else if (event.type !== 'pageshow' || event.persisted) {
+        const now = Date.now();
+        if (this.wasHidden || now - this.lastTick > SUSPENSION_GAP_MS) {
+          this.recoveryUsed = false;
+          this.lastRecoveryAt = -Infinity;
+        }
+        this.wasHidden = false;
+        this.lastTick = now;
+        this.recover();
+      }
+    };
   }
 
   connect() {
+    if (!this.stopped) return;
     this.stopped = false;
+    this.reportedOnline = navigator.onLine;
+    this.networkOffline = this.reportedOnline === false;
+    this.wasHidden = document.visibilityState === 'hidden';
+    window.addEventListener('online', this.onNetworkChange);
+    window.addEventListener('offline', this.onNetworkChange);
+    document.addEventListener('visibilitychange', this.onLifecycle);
+    for (const event of WINDOW_LIFECYCLE_EVENTS) window.addEventListener(event, this.onLifecycle);
+    this.lastTick = Date.now();
+    this.wakeTimer = setInterval(() => this.checkLiveness(), WAKE_CHECK_MS);
+    this.openSocket();
+  }
+
+  openSocket() {
+    if (this.stopped || this.networkOffline) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retireConnection();
     this.setStatus('connecting');
-    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    const url = `${scheme}://${location.host}${CONFIG.WS_PATH}?token=${encodeURIComponent(this.token)}`;
+    const attempt = ++this.attemptNumber;
+    const startedAt = Date.now();
+    reportTransport('websocket-attempt', { attempt, timeoutMs: HANDSHAKE_TIMEOUT_MS });
+    let socket;
+    try {
+      socket = new WebSocket(this.url);
+    } catch {
+      this.setStatus('offline');
+      reportTransport('websocket-failure', { attempt, reason: 'constructor', elapsedMs: Date.now() - startedAt });
+      this.onAttemptFailed();
+      this.scheduleReconnect();
+      return;
+    }
 
-    const socket = new WebSocket(url);
-    this.socket = socket;
-
-    socket.onopen = () => {
-      this.retryDelay = CONFIG.RECONNECT_MIN_MS; // reset back-off after a good connection
-      this.setStatus('online');
+    const connection = { socket, attempt, startedAt, opened: false, lastPong: 0, verified: false, probe: null, deadline: null };
+    this.connection = connection;
+    const onOpen = () => {
+      if (this.connection !== connection || connection.opened) return;
+      connection.opened = true;
+      reportTransport('websocket-open', { attempt, elapsedMs: Date.now() - startedAt });
+      this.probe(connection);
     };
-
-    socket.onmessage = (event) => {
+    connection.deadline = setTimeout(() => {
+      // The browser may have opened the socket before delivering its open event.
+      if (socket.readyState === WebSocket.OPEN) onOpen();
+      else this.fail(connection, 'handshake-timeout');
+    }, HANDSHAKE_TIMEOUT_MS);
+    socket.onopen = onOpen;
+    socket.onmessage = ({ data }) => {
+      if (this.connection !== connection) return;
       let frame;
       try {
-        frame = JSON.parse(event.data);
+        frame = JSON.parse(data);
       } catch {
-        console.warn('[ws] ignored a frame that is not JSON:', event.data);
+        console.warn('[ws] ignored a frame that is not JSON');
         return;
       }
-      this.receive(frame);
+      if (frame?.type === 'pong') this.receivePong(connection, frame.requestId);
+      else this.receive(frame);
     };
+    socket.onclose = ({ code }) => {
+      if (this.connection !== connection) return;
+      if (code === 4001) {
+        reportTransport('websocket-session-ended', { code });
+        this.disconnect();
+        this.onFrame({ type: 'sessionExpired' });
+      } else {
+        this.fail(connection, 'close', code);
+      }
+    };
+    socket.onerror = () => this.fail(connection, 'error');
+  }
 
-    socket.onclose = () => {
-      if (this.socket !== socket) return; // an old socket we already replaced
+  probe(connection, resuming = false) {
+    if (this.connection !== connection || connection.probe) return;
+    clearTimeout(connection.deadline); // The handshake has finished.
+    const requestId = uuid();
+    const startedAt = Date.now();
+    connection.probe = { requestId, startedAt, expiresAt: startedAt + PROBE_TIMEOUT_MS, resuming };
+    connection.deadline = setTimeout(() => this.fail(connection, 'probe-timeout'), PROBE_TIMEOUT_MS);
+    try {
+      connection.socket.send(JSON.stringify({ type: 'ping', requestId }));
+    } catch {
+      this.fail(connection, 'probe-send');
+    }
+  }
+
+  receivePong(connection, requestId) {
+    const { probe } = connection;
+    if (!probe || probe.requestId !== requestId) return;
+    if (Date.now() >= probe.expiresAt) return this.fail(connection, 'probe-timeout');
+    clearTimeout(connection.deadline);
+    connection.probe = null;
+    connection.lastPong = Date.now();
+    connection.verified = true;
+    this.recoveryUsed = false;
+    this.retryDelay = CONFIG.RECONNECT_MIN_MS;
+    if (this.status !== 'online') {
+      reportTransport('websocket-verified', {
+        attempt: connection.attempt,
+        elapsedMs: connection.lastPong - connection.startedAt,
+        probeElapsedMs: connection.lastPong - probe.startedAt,
+      });
+    }
+    this.setStatus('online');
+  }
+
+  recover() {
+    if (this.stopped || this.networkOffline || document.visibilityState === 'hidden' || this.recoveryUsed) return;
+    const now = Date.now();
+    const connection = this.connection;
+    if (now - this.lastRecoveryAt < WAKE_COALESCE_MS) return;
+    const readyState = connection?.socket.readyState;
+    // Wake events can arrive during an upgrade or its first probe, including while SSE is active.
+    if (readyState === WebSocket.CONNECTING || (readyState === WebSocket.OPEN && !connection.verified)) return;
+
+    this.lastRecoveryAt = now;
+    this.recoveryUsed = true; // Subsequent wake signals keep the normal backoff after a failed attempt.
+    if (readyState === WebSocket.OPEN && !connection.probe) {
+      this.setStatus('connecting');
+      this.probe(connection, true);
+    } else if (connection?.probe && now < connection.probe.expiresAt) {
+      // A recent probe can answer this wake event too. Replace immediately if it fails.
+      this.setStatus('connecting');
+      connection.probe.resuming = true;
+    } else if (connection?.probe) {
+      connection.probe.resuming = true;
+      this.fail(connection, 'probe-timeout');
+    } else {
+      this.openSocket();
+    }
+  }
+
+  checkLiveness() {
+    const now = Date.now();
+    const hidden = document.visibilityState === 'hidden';
+    const resumed = !hidden && (this.wasHidden || now - this.lastTick > SUSPENSION_GAP_MS);
+    this.wasHidden = hidden;
+    this.lastTick = now;
+    if (resumed) this.recoveryUsed = false;
+    if (navigator.onLine !== this.reportedOnline) {
+      this.reportedOnline = navigator.onLine;
+      this.setNetworkOffline(this.reportedOnline === false);
+    }
+    if (this.networkOffline || hidden) return;
+    if (resumed) {
+      // A sleeping browser may deliver no focus or visibility event.
+      this.recover();
+    } else if (this.status === 'online' && this.connection && now - this.connection.lastPong >= HEARTBEAT_MS) {
+      this.probe(this.connection);
+    }
+  }
+
+  setNetworkOffline(offline) {
+    if (this.networkOffline === offline) return;
+    this.networkOffline = offline;
+    reportTransport('browser-network-change', { offline });
+    this.recoveryUsed = false;
+    this.lastRecoveryAt = -Infinity;
+    if (offline) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.retireConnection('network-offline');
       this.setStatus('offline');
-      this.scheduleReconnect();
-    };
+    } else {
+      this.recover();
+    }
+  }
 
-    socket.onerror = () => socket.close(); // onclose will handle the retry
+  fail(connection, reason, code) {
+    if (this.connection !== connection) return;
+    const replaceNow = connection.probe?.resuming;
+    const now = Date.now();
+    reportTransport('websocket-failure', {
+      attempt: connection.attempt,
+      reason,
+      code,
+      readyState: connection.socket.readyState,
+      elapsedMs: now - connection.startedAt,
+      probeElapsedMs: connection.probe ? now - connection.probe.startedAt : undefined,
+    });
+    this.retireConnection();
+    this.setStatus('offline');
+    // A failed probe on a previously verified socket gets an immediate retry.
+    // Count failures of fresh attempts toward the alternate transport instead.
+    if (!connection.verified && !this.networkOffline && navigator.onLine !== false) this.onAttemptFailed();
+    if (replaceNow) this.openSocket();
+    else this.scheduleReconnect();
   }
 
   scheduleReconnect() {
-    if (this.stopped) return;
-    clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
+    if (this.stopped || this.networkOffline || this.retryTimer !== null) return;
+    reportTransport('websocket-retry-scheduled', { delayMs: this.retryDelay });
+    this.retryTimer = setTimeout(() => this.openSocket(), this.retryDelay);
     this.retryDelay = Math.min(this.retryDelay * 2, CONFIG.RECONNECT_MAX_MS);
   }
 
-  /** Reconnect right now (e.g. the phone screen was turned back on). */
-  reconnectNow() {
-    if (this.stopped || this.status === 'online' || this.status === 'connecting') return;
-    clearTimeout(this.retryTimer);
-    this.connect();
+  retireConnection(reason) {
+    const connection = this.connection;
+    if (!connection) return;
+    if (reason && !connection.verified) {
+      reportTransport('websocket-attempt-canceled', {
+        attempt: connection.attempt, reason, elapsedMs: Date.now() - connection.startedAt,
+      });
+    }
+    this.connection = null;
+    clearTimeout(connection.deadline);
+    const { socket } = connection;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    if (socket.readyState < WebSocket.CLOSING) socket.close();
+    this.failAllPending('Connection lost');
   }
 
   send(frame) {
-    if (this.status !== 'online' || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('Not connected'));
-    }
-    const ackPromise = this.waitForAck(frame.payload.messageId);
-    this.socket.send(JSON.stringify(frame));
-    return ackPromise;
+    return this.sendFrame(frame, frame.payload.messageId);
   }
 
-  /** P2P signaling (offer / answer / candidates), relayed by the server. */
   sendSignal(frame) {
-    return this.sendReceipt(frame);
+    return this.sendFrame(frame);
   }
 
-  /** Receipts need no ack: if they get lost, the phone sends them again later. */
   sendReceipt(frame) {
-    if (this.status !== 'online' || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('Not connected'));
+    const requestId = uuid();
+    return this.sendFrame({ ...frame, requestId }, requestId);
+  }
+
+  async sendFrame(frame, requestId) {
+    const connection = this.connection;
+    if (this.status !== 'online' || connection?.socket.readyState !== WebSocket.OPEN) throw new Error('Not connected');
+    const data = JSON.stringify(frame);
+    const ack = requestId && this.waitForAck(requestId);
+    try {
+      connection.socket.send(data);
+    } catch (err) {
+      this.fail(connection, 'send');
+      if (!ack) throw err;
     }
-    this.socket.send(JSON.stringify(frame));
-    return Promise.resolve();
+    return ack;
   }
 
   disconnect() {
+    if (this.stopped) return;
     this.stopped = true;
     clearTimeout(this.retryTimer);
-    const socket = this.socket;
-    this.socket = null;
-    socket?.close();
+    this.retryTimer = null;
+    clearInterval(this.wakeTimer);
+    window.removeEventListener('online', this.onNetworkChange);
+    window.removeEventListener('offline', this.onNetworkChange);
+    document.removeEventListener('visibilitychange', this.onLifecycle);
+    for (const event of WINDOW_LIFECYCLE_EVENTS) window.removeEventListener(event, this.onLifecycle);
+    this.retireConnection('disconnect');
     this.setStatus('offline');
   }
 }

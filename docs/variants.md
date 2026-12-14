@@ -1,49 +1,37 @@
-# UDP/TCP and direct peer comparisons
+# UDP/TCP and direct peer experiments
 
-These experiments use Node's built-in networking APIs. They run as separate processes from the course messaging server and need no service adapters, dependencies, or accounts.
+The socket experiments use Node's built-in networking APIs and need only one laptop for loopback. Production WebRTC uses the browser UI and the running chat server for signaling. The following console peer path works independently of the chat application.
 
-## Demonstrate direct peer chat
+## Console direct peer chat
 
-Start a peer in one terminal. It listens for a single connection from the specified address.
+In separate terminals:
 
 ```powershell
 node tools/variants/peer.js listen 127.0.0.1 4200 127.0.0.1
-```
-
-Start a second peer in another terminal.
-
-```powershell
 node tools/variants/peer.js connect 127.0.0.1 4200
 ```
 
-Type a message and press Enter in each terminal. Both peers send and receive on the same direct TCP connection. The first peer establishes the listening socket and stops accepting new connections once the two peers are connected. Each newline-delimited UTF-8 message is limited to 4,096 bytes. Press Ctrl+C to exit.
+Enter text on both peers. Each endpoint sends and receives on the same direct TCP stream. The listener has one allowed peer IPv4 address. Messages use UTF-8 and LF framing, with a 4,096-byte limit. Ctrl+C ends the session. For two computers use the listener's LAN IP as the bind and connect address, and the connecting computer's LAN IP as the listener's allowed peer. Open the selected port on the listener on the team LAN. The console peer path sends cleartext and keeps no server history.
 
-For a two-machine demo, run the same commands on the two machines. Replace the listener's first address with its LAN IPv4 address and its last address with the connecting peer's LAN IPv4 address. Pass the listener's LAN address to the connecting peer. Use a trusted local network and make the selected TCP port reachable. This standalone console prototype uses an address allowlist, has no account or history integration, and sends message bodies in cleartext. The primary application handles user sessions, chat history, and mobile access.
-
-For a native peer adapter, open one IPv4 TCP stream directly to the listening peer. Write UTF-8 messages of 1 to 4,096 bytes followed by a single LF byte. Both endpoints use the same framing. Buffer partial reads until LF and process each complete frame separately. Closing either peer ends the session.
-
-## Run the comparisons
+## Controlled loopback comparison
 
 ```powershell
-node tools/variants/compare.js udp-tcp 500 256
-node tools/variants/compare.js p2p-relay 500 256
+npm.cmd run benchmark:udp-tcp -- 500 256
+npm.cmd run benchmark:p2p -- 500 256
 node --test test/variants.test.js
 ```
 
-- **UDP/TCP.** One sender and one echo endpoint exchange the same payload over a UDP socket or an established TCP stream. UDP retains the datagram boundary. TCP uses a newline frame delimiter and disables Nagle's algorithm on both ends.
-- **Direct/relay.** Both sides use the same TCP framing and echo endpoint. The direct path uses one persistent TCP stream between peers. The relay path uses two streams and a forwarding listener in the same Node process. It isolates the cost of an extra local TCP hop and forwarding from the work done by the full messaging application.
-- **Workload.** IPv4 loopback, equal application payload bytes, fixed message count, ten warmup round trips per variant, one outstanding round trip, and a 250 ms application deadline. Test sockets open before the measured phase. The sender counts a reply only when the payload matches and its observed elapsed time is within the deadline.
-- **Metrics.** Mean and p95 round-trip time use the sender's monotonic clock and include successful rounds. The p95 is the nearest-rank sample at the 95th percentile. Delivered round trips per second divides successful replies by elapsed measured time, including any timeouts. Delivery percentage divides successful replies by attempts. These rates describe a serialized echo workload. Repeat test runs to account for normal scheduling variation.
+TCP uses a line delimiter for each payload. UDP retains datagram boundaries. TCP has Nagle disabled. The direct path has one persistent TCP stream. The relayed path has an extra stream and forwarding server in the same Node process. Both paths use the same echo endpoint. The full chat server comparison uses `tools/benchmark.js`.
 
-## One observed loopback run
-
-2026-12-08 on Windows with Node.js v26.13.1. Each variant attempted 500 round trips with 256-byte application payloads. The test exercises local sockets and process scheduling. Physical Wi-Fi results depend on the devices, access point, and workload.
+Observed December 9, 2026, Windows, Node.js v26.13.0, IPv4 loopback, 256 application bytes, 500 measured and ten warm-up round trips per mode, one outstanding request, 250 ms measured deadline. All latency statistics use the sender's monotonic clock. Delivered replies/s includes the measured wall-clock time. p95 uses nearest rank.
 
 | Variant | Replies | Mean RTT (ms) | p95 RTT (ms) | Replies/s |
 | --- | ---: | ---: | ---: | ---: |
-| TCP | 500/500 | 0.0978 | 0.1862 | 9,369 |
-| UDP | 500/500 | 0.0674 | 0.1292 | 13,996 |
-| Direct TCP peers | 500/500 | 0.0944 | 0.1608 | 9,729 |
-| Relayed TCP peers | 500/500 | 0.1278 | 0.2323 | 7,549 |
+| TCP | 500/500 | 0.0724 | 0.1258 | 12,498 |
+| UDP | 500/500 | 0.0532 | 0.0690 | 17,687 |
+| Direct TCP peers | 500/500 | 0.0701 | 0.0982 | 12,882 |
+| Relayed TCP peers | 500/500 | 0.0900 | 0.1085 | 10,659 |
 
-In these runs the datagram echo had lower mean RTT than TCP stream echo, and an extra relay hop raised mean RTT. Every reply arrived within the application deadline in this loopback run. UDP has no built-in delivery acknowledgement or retransmission. The matching echo here is an application-level response.
+UDP had the lower mean in this serialized loopback run. The direct TCP path was faster than the extra local relay hop in the corresponding echo run. The 500/500 observations describe this workload. Direct versus relayed TCP isolates topology and forwarding. WebRTC adds its own handshake, SCTP and DTLS, so it has separate browser evidence.
+
+The two-process burst tool exercised 50 paced 256-byte sends per mode and a 500-message burst on the same host. Both returned every paced echo. The burst returned 500 TCP echoes and 459 UDP echoes before their deadline. Use the same options on two team computers to measure the demo LAN. [LAN tool and methodology](../server/bench/README.md) · [Production WS/SSE and browser measurements](verification.md)

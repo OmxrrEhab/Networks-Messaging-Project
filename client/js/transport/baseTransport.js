@@ -37,11 +37,11 @@ export class BaseTransport {
   }
 
   /** Called when an ack frame arrives from the server. */
-  handleAck(ack) {
-    const waiting = this.pending.get(ack.messageId);
+  handleAck(ack, id = ack.messageId) {
+    const waiting = this.pending.get(id);
     if (!waiting) return;
     clearTimeout(waiting.timer);
-    this.pending.delete(ack.messageId);
+    this.pending.delete(id);
     waiting.resolve(ack);
   }
 
@@ -51,7 +51,8 @@ export class BaseTransport {
     if (!waiting) return;
     clearTimeout(waiting.timer);
     this.pending.delete(nack.messageId);
-    waiting.reject(permanentError(nack.error || 'Rejected by server'));
+    const error = nack.error || 'Rejected by server';
+    waiting.reject(nack.status === 429 || nack.status >= 500 ? new Error(error) : permanentError(error));
   }
 
   failAllPending(reason) {
@@ -66,6 +67,7 @@ export class BaseTransport {
   receive(frame) {
     if (!frame || typeof frame !== 'object') return;
     if (frame.type === 'ack') this.handleAck(frame);
+    else if (frame.type === 'receiptAck') this.handleAck(frame, frame.requestId);
     else if (frame.type === 'nack') this.handleNack(frame);
     else this.onFrame(frame);
   }

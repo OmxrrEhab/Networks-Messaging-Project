@@ -17,7 +17,6 @@ export const state = {
   unread: new Map(),         // conversationId → count
   connection: 'offline',     // 'connecting' | 'online' | 'offline'
   activeConversationId: null,
-  lastServerTime: 0,
   outboxCount: 0,
   pins: new Map(),           // conversationId → pinnedAt (my pinned chats, saved on the server)
 };
@@ -71,36 +70,40 @@ export function setPinLocal(conversationId, pinnedAt) {
 
 const union = (a = [], b = []) => [...new Set([...a, ...b])];
 
-export function addMessage(msg, { fromOthers = false } = {}) {
+export function addMessage(msg, { fromOthers = false, viewing = state.activeConversationId } = {}) {
   if (!state.messages.has(msg.conversationId)) state.messages.set(msg.conversationId, new Map());
   const box = state.messages.get(msg.conversationId);
   const existing = box.get(msg.messageId);
   box.set(msg.messageId, {
     ...existing,
     ...msg,
+    receiptTime: Math.max(existing?.receiptTime || 0, msg.receiptTime || 0) || null,
     deliveredTo: union(existing?.deliveredTo, msg.deliveredTo),
     readBy: union(existing?.readBy, msg.readBy),
   });
-  if (msg.serverTime > state.lastServerTime) state.lastServerTime = msg.serverTime;
-  if (!existing && fromOthers && msg.senderId !== state.me?.id && msg.conversationId !== state.activeConversationId) {
+  if (!existing && fromOthers && msg.senderId !== state.me?.id && msg.conversationId !== viewing) {
     state.unread.set(msg.conversationId, (state.unread.get(msg.conversationId) || 0) + 1);
   }
   notify();
 }
 
-export function applyReceipt({ conversationId, messageIds = [], userId, status }) {
+export function applyReceipt({ conversationId, messageIds = [], userId, status, receiptTime }) {
   const box = state.messages.get(conversationId);
-  if (!box) return;
+  if (!box) return 0;
+  let applied = 0;
   for (const id of messageIds) {
     const m = box.get(id);
     if (!m) continue;
+    applied++;
     box.set(id, {
       ...m,
       deliveredTo: union(m.deliveredTo, [userId]),
       readBy: status === 'read' ? union(m.readBy, [userId]) : m.readBy || [],
+      receiptTime: Math.max(m.receiptTime || 0, receiptTime || 0) || null,
     });
   }
-  notify();
+  if (applied) notify();
+  return applied;
 }
 
 /** Oldest first, in server order; unsent ones last. */
@@ -161,7 +164,6 @@ export function clearAll() {
   state.unread.clear();
   state.pins.clear();
   state.activeConversationId = null;
-  state.lastServerTime = 0;
   state.outboxCount = 0;
   state.connection = 'offline';
   notify();
