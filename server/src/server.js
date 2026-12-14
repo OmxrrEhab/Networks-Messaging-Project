@@ -15,7 +15,8 @@ const MAX_BODY = 2 * 1024 * 1024;
 const MAX_BUFFERED = 2 * MAX_BODY;
 const MAX_CONNECTIONS = 256;
 const MAX_AUTH_REQUESTS = 128;
-const HEARTBEAT_MS = 15_000;
+const WS_HEARTBEAT_MS = 3000;
+const SSE_HEARTBEAT_MS = 15_000;
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -57,7 +58,7 @@ async function start() {
   const networkSockets = new Set();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY, perMessageDeflate: false });
   const servers = [];
-  let heartbeat;
+  const heartbeatTimers = [];
   let stopping;
   let secureAddress;
 
@@ -127,17 +128,19 @@ async function start() {
     for (const connection of connectionsByToken.get(token) || []) connection.endSession();
   }
 
-  function keepAlive() {
+  function keepAlive(kind) {
     for (const [token, devices] of connectionsByToken) {
+      const streams = [...devices].filter((connection) => connection.kind === kind);
+      if (!streams.length) continue;
       try {
         const valid = db.userFromToken(token);
-        for (const connection of devices) {
+        for (const connection of streams) {
           if (valid) connection.heartbeat();
           else connection.endSession();
         }
       } catch (error) {
         console.error('Could not check connection', error.code || error.name);
-        for (const connection of devices) connection.close();
+        for (const connection of streams) connection.close();
       }
     }
   }
@@ -540,6 +543,7 @@ async function start() {
         return true;
       },
       heartbeat() {
+        // Terminating a socket with a missed pong lets its close handler update presence and counts.
         if (!pong) return socket.terminate();
         if (socket.readyState === WebSocket.OPEN) {
           pong = false;
@@ -624,7 +628,7 @@ async function start() {
 
   function stop() {
     stopping ??= Promise.resolve().then(async () => {
-      clearInterval(heartbeat);
+      for (const timer of heartbeatTimers) clearInterval(timer);
       const lastSeen = Date.now();
       for (const userId of connections.keys()) {
         try {
@@ -651,7 +655,7 @@ async function start() {
     const options = { headersTimeout: 10_000, requestTimeout: 20_000, connectionsCheckingInterval: 5_000 };
     const address = await listen(http.createServer(options, onHttp), port);
     if (tls) secureAddress = await listen(https.createServer({ ...options, ...tls }, onHttp), httpsPort);
-    heartbeat = setInterval(keepAlive, HEARTBEAT_MS);
+    heartbeatTimers.push(setInterval(keepAlive, WS_HEARTBEAT_MS, 'ws'), setInterval(keepAlive, SSE_HEARTBEAT_MS, 'sse'));
     const hosts = host === '0.0.0.0' || host === '::' ? ['localhost', ...ips] : [host];
     return { address, secureAddress, hosts, database: db.DB_FILE, stop };
   } catch (error) {

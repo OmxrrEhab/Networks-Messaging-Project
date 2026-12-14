@@ -1,42 +1,45 @@
-# Real-time LAN messaging
-## 1. Network and application design
+# Network and application protocols
+## 1. System and wire contracts
 
-- One laptop runs Node.js and SQLite. Each phone joins the same Wi-Fi and opens the laptop's LAN IPv4 address. Clients can confirm IP and port reachability at the public health route.
-- The production service binds to a configurable address. The default HTTP port is 3000. HTTPS and WSS share port 3443 when enabled and use a certificate trusted by participating devices.
-- Both central modes use TCP. A WebSocket upgrade opens a persistent full-duplex connection. HTTP POST uses independent request and response exchanges, while one long-lived SSE response carries server events.
-- WebSocket uses one UTF-8 JSON object per frame. A message command carries a type, conversation ID, client message ID and payload. The server responds with the correlated message ID, server time and acceptance status.
-- HTTP POST submits the message JSON to the send route. HTTP status and the response body carry acceptance. The SSE stream pushes blank-line-delimited data records for messages, presence, receipts and chat updates.
-- Both modes share session checks, conversation routing and storage. WebSocket ping/pong and SSE heartbeat comments monitor connections. Closing one client's socket releases its entry while other clients keep communicating.
-- The authenticated statistics route exposes active transport counts, accepted messages, forwarded events and rolling rates. The web settings and native performance views display current server metrics.
-- Production modules live in server/src, client and mobile. The root starts the integrated service. Network benchmarks and isolated peer tools live in tools.
+- The laptop runs Node.js and file-backed SQLite. Each phone joins the same Wi-Fi and opens the laptop's IPv4 address on HTTP port 3000 or trusted HTTPS port 3443. Both chat protocols use TCP. TLS protects HTTP, SSE and WebSocket on the HTTPS listener.
+- WebSocket upgrades at `/ws` to a persistent full-duplex connection. Browser requests use a same-origin HttpOnly cookie and the native app uses a Bearer token. The server authenticates the connection, derives the sender and checks conversation membership for each send.
+- A WebSocket text frame carries a UTF-8 JSON object. A `message` envelope has `type` (operation) and `payload`. Its `messageId` is the sender's retry UUID, `conversationId` selects the chat, `text` is the content and `sentAt` is the client timestamp. `encrypted` and `nonce` identify a protected payload. `kind`, `mime` and `durationMs` describe voice clips when present.
+- The server pushes `message` envelopes with the stored payload, sender identity and `serverTime` for ordering. `ack` carries the message ID and server time after storage. `nack` carries the ID when available, error and status. A `receipt` identifies the chat, message IDs and delivered/read state. A `signal` contains the peer target and signaling data. The `ping`/`pong` pair echoes `requestId` to verify the chat path.
+- HTTP POST + SSE submits the same JSON envelope to `POST /api/send`. HTTP 200 carries the storage `ack`. A rejection uses an HTTP error status and a JSON `error`. Receipts and signaling use `POST /api/receipt` and `/api/signal` respectively. The browser's authenticated `GET /sse` remains open for `{type, payload}` message pushes and other typed events. Each SSE event uses `data: <JSON>` followed by a blank line. Comment lines provide keep-alives.
+- WebSocket multiplexes commands, replies and server events on one duplex connection. POST + SSE returns submission results on each request and delivers events separately on the one-way stream. Both carry the same chat semantics and can exchange messages through the same server.
+- The server's WS control ping runs every 3 seconds, with approximately 6 seconds to detect a silent connection. SSE cleanup follows TCP closure and write progress. Browser WS upgrade attempts get a separate 10 seconds. The browser tries SSE after two failed fresh attempts and promotes to WS after the matching probe reply.
+- Settings and native Performance read authenticated statistics. Connection counts reflect actual WS and SSE streams. Online users are distinct accounts. Accepted-message and delivery rates use rolling 60-second counts.
 
 <!-- pagebreak -->
 
-# Reliability and additional functions
-## 2. Accounts, messaging and endpoint security
+# Reliability and the proposed graded features
+## 2. Registration, persistent storage and group chat
 
-- Registration stores a salted scrypt password hash in SQLite. Random, revocable login tokens are stored as digests. Web uses an HttpOnly session cookie. Native uses a Bearer header and device secure storage.
-- SQLite joins accounts and conversations through membership. The server derives sender identity from the session and checks membership for sending, history and receipts. Group creation persists all members in one transaction and enables live delivery and catch-up.
-- Each client queues a message with a UUID before sending. The server commits before ACK. A matching retry gets the original acceptance. Conflicting reuse is rejected. Recipient delivery and read receipts are independent of server acceptance.
-- On reconnect, the client requests missed entries and receipt updates after its synchronized cursor and merges by ID. Server timestamps determine order. The same account can open full server-stored history on a second device.
-- Both clients use symmetric XSalsa20-Poly1305 secretbox with a shared conversation secret and fresh 24-byte nonce. The endpoints encrypt and decrypt. Server history holds ciphertext and nonce for encrypted messages. TLS protects the session and other transport data.
-- The mobile browser and React Native app share the same WebSocket and account APIs. Web uses DOM and browser storage. Native uses platform views, AsyncStorage for chat state and secure storage for credentials and keys.
-- UDP/TCP compares matching application payloads using actual datagrams and length- or line-framed TCP. Direct WebRTC connects browser peers after server signaling. The standalone TCP peer tool requires only two endpoints.
-- Team A owns client flows, B owns networking and experiments, and C owns accounts and database integration. AI assisted the final integration review, implementation, tests and documentation. Each team member validates and explains the code.
+- Registration and storage. A user registers, signs in and can read their complete authorized chat history on a second device. Accepted messages persist across server restarts.
+- The server salts and scrypt-hashes passwords, rejects a wrong password, and issues revocable session tokens stored as digests. SQLite stores each accepted message once by UUID and commits before ACK. Browser and native clients query the same account history with their own authenticated sessions.
+- Storage limits. The configured SQLite file must be retained for restart recovery. History access needs an authenticated session and network reachability. The current history endpoint returns the whole conversation. Successful direct WebRTC notes are in endpoint history only.
+- Group messaging. The creator selects at least two others. Each member gets a separate group conversation and the same accepted message. An offline member gets missed messages on returning. The group stays separate from private histories.
+- The server creates one group and its membership rows in one transaction. It stores one message row per ID, routes updates only to members and checks membership on history and receipts. The group ID is distinct from private conversation IDs. A browser or native client requests missed messages by cursor and merges them by UUID.
+- Group limits. Membership is fixed at creation. Offline delivery resumes when the client can reach the server. Group messages use server routing. Direct WebRTC applies to private browser chats.
+- A sender queues the UUID and payload before transmission. A retry with matching content receives the original acceptance. The server rejects conflicting reuse. Storage ACK, recipient delivery and read receipts represent separate events. A catch-up cursor advances only after a complete history snapshot, and messages display in server order.
+- The four other implemented features are symmetric secretbox encryption with an out-of-band key, web/native interoperability and comparison, a raw UDP/TCP echo experiment, and direct browser WebRTC after server signaling. The UDP experiment covers socket-level echo and burst workloads. Details are in the repository verification notes.
 
 <!-- pagebreak -->
 
 # Measured performance
-## 3. Workload, comparisons and verification
+## 3. Methods, results and interpretation
 
-- Production Node.js v26.13.0, Windows IPv4 loopback, fresh file-backed SQLite per case and TLS off. Same process and monotonic clock for all probes. Each sender used five warm-ups and 60 measured sends of 256 bytes.
-- Mean latency is sender submission to unique recipient event. Throughput is unique deliveries per measured second. Delivery success is the fraction of intended deliveries received within 4 seconds. Sender ACKs are tracked separately.
-- WebSocket, 2 clients. Mean latency 2.271 ms, 432 deliveries/s, 60/60 delivered. POST/SSE, 2 clients. Mean latency 2.609 ms, 378 deliveries/s, 60/60 delivered.
-- WebSocket, 64 clients. Mean latency 34.238 ms, 934 deliveries/s, 1,920/1,920 delivered. POST/SSE, 64 clients. Mean latency 52.591 ms, 607 deliveries/s, 1,920/1,920 delivered.
-- All production cases delivered 8,160/8,160. One group submission to three peers delivered about 2.7 times as many recipient events per second as three private submissions over WebSocket in this run.
-- In the 500-round socket tests, TCP/UDP mean RTTs were 0.0724/0.0532 ms. Direct/relayed TCP mean RTTs were 0.0701/0.0900 ms. All variants returned 500/500 echoes on loopback.
-- Chromium loopback UI probes showed 50/50 delivered in each of the WebSocket relay, direct WebRTC and encrypted WebSocket conditions. Mean visible delivery times were 34.60, 34.37 and 37.32 ms respectively.
-- On the same physical iPhone 13 and messaging server, Safari and React Native in Expo Go each recorded 20 RTT samples. Both used WebSocket for private chat with message encryption disabled.
-- Handset RTT measures first WebSocket dispatch through the server storage ACK on the sending phone. Safari averaged 23.9 ms with p95 28.0 ms. Expo Go native averaged 45.8 ms with p95 52.2 ms. The Safari mean was about 47.8% lower relative to the Expo Go mean in this run.
-- The handset result applies to one device and the Expo Go development host. A standalone release build was outside the measurement scope. Native functionality and live server statistics were verified on this iPhone.
-- Automated server, browser and native tests passed, and Android/iOS bundles compiled. The timed team demo remains a rehearsal task. Reproduction and measurement details are in docs/verification.md and docs/web-vs-native.md.
+- Production benchmark. Windows, Node.js 26.13.0, IPv4 loopback on one host and one process. The probes and server were colocated, with no AP distance. TLS was off. Each case used a fresh file-backed SQLite database, 256-byte plaintext, 5 warm-ups and 60 measured sends per sender. Setup and registration are outside the measurements.
+- Delivery latency is mean milliseconds from send submission to observation of the unique recipient event on one monotonic clock. Throughput is unique recipient deliveries divided by elapsed measurement seconds, including waits. Success is the share of intended deliveries received within 4 seconds. Sender echoes and storage ACKs are excluded.
+
+| Protocol and private workload | Live clients | Mean latency (ms) | Deliveries/s | Success |
+| --- | ---: | ---: | ---: | ---: |
+| WebSocket, 1 pair | 2 | 2.271 | 431.7 | 100% (60/60) |
+| POST + SSE, 1 pair | 2 | 2.609 | 378.1 | 100% (60/60) |
+| WebSocket, 32 pairs | 64 | 34.238 | 934.0 | 100% (1,920/1,920) |
+| POST + SSE, 32 pairs | 64 | 52.591 | 606.9 | 100% (1,920/1,920) |
+
+- Latency increased at higher concurrency as sends shared the event loop and SQLite. Throughput rose because more concurrent pairs delivered during the measurement window. WS had lower latency and higher throughput in these rows, while the ordering reversed at 32 clients in the full run. All 8,160 intended deliveries arrived by deadline across 16 cases. These are loopback observations.
+- Group comparison. Three private submissions and one group submission each targeted the same three recipients in their own measured cases. Both delivered 180/180 per mode. One group write and fanout delivered about 2.7 times as many recipient events per second as the three WS private submissions in this run.
+- Physical iPhone 13 comparison. Safari and React Native in Expo Go each supplied 20 unencrypted private WS RTTs on the same handset and server. This interval starts at first dispatch and ends at the sender's storage ACK. Safari mean/p95 were 23.9/28.0 ms. Expo Go mean/p95 were 45.8/52.2 ms. The Safari mean was 47.8% lower in this setup. Payload size and AP distance were unreported. The native result applies to Expo Go.
+- Additional comparisons and reproducible commands are in `docs/verification.md`, `docs/variants.md` and `docs/web-vs-native.md`.

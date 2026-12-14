@@ -17,7 +17,7 @@ The Android and iOS client uses React Native and Expo SDK 58. It shares the prod
 4. Enter the laptop address printed by the **chat server**, such as `192.168.1.5:3000`, and register or sign in. Enter the server address and port from the chat-server output. Expo's Metro address is only for loading the client bundle.
 5. If the local development connection fails, permit Node on the laptop's private network and confirm the Wi-Fi allows devices to communicate. An Expo tunnel changes only how the app bundle reaches the phone. The phone still needs to reach the chat server over the LAN.
 
-A trusted `https://` address uses WSS for the socket. The phone must trust the certificate and its address must match the certificate. Native microphone access uses the OS permission dialog. [Expo Audio](https://docs.expo.dev/versions/v58.0.0/sdk/audio/)
+A trusted `https://` address uses WSS for the socket. The phone must trust the certificate and its address must match the certificate. A self-signed certificate that Safari lets you open may still fail in Expo Go. Verify the chosen address and trust configuration before grading. Native microphone access uses the OS permission dialog. [Expo Audio](https://docs.expo.dev/versions/v58.0.0/sdk/audio/)
 
 For a locally installed development build, install the Android toolchain and run `npx.cmd expo run:android --device` from `mobile/` on Windows. With Xcode on macOS, run `npx expo run:ios --device`. Use the trusted HTTPS server address for the device rehearsal. The bundle exports below only check compilation of the JavaScript bundle.
 
@@ -31,7 +31,7 @@ For a locally installed development build, install the Android toolchain and run
 | Voice | Tap the microphone and allow access. The recording bar shows a red indicator and elapsed time. Tap the trash to discard the clip or the purple send arrow to send it. Native records AAC in M4A. On iOS the player allows silent-mode playback and tries a local WebKit decoder for legacy browser formats such as WebM/Opus. The device must support the clip's codec in its platform player or WebKit. |
 | Reliability | Leave the native app open, turn Wi-Fi off, and send a message. While native is offline, send it another message from the browser. Restore Wi-Fi and check both arrive once without refreshing. |
 | Device restart | Queue a message offline, close the app, turn Wi-Fi on, and reopen it with the saved session. Check that the outgoing message reaches the other device once. |
-| Performance | Open the chart button for native RTT, saved-session startup, live server statistics, and CSV sharing. |
+| Performance | Open the chart button for native RTT, saved-session startup, live server statistics, and CSV sharing. Server statistics refresh roughly every three seconds while the screen is open. |
 
 The client keeps a per-server/account outbox. It writes the wire payload before the first send, reuses its ID until server acknowledgement, and retrieves stored chat history after opening or reconnecting. On first launch after process exit, the app checks the saved session against the server before showing chats. The session token and shared secrets use the phone's [SecureStore](https://docs.expo.dev/versions/v58.0.0/sdk/securestore/), while the outbox uses AsyncStorage.
 

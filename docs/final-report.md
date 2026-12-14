@@ -1,173 +1,113 @@
-# Final integration report
+# CSEN 503 final integration and grading readiness
 
-## READY WITH DOCUMENTED LIMITATIONS
+## Executive summary
 
-The laptop service, two real-time protocols, browser and native clients, and all six additional feature implementations are integrated. Automated verification passed on the available host. A physical iPhone 13 run confirmed native app functionality and live server statistics and measured matched Safari and Expo Go WebSocket RTT. The three-phone rehearsal and device-specific checks below remain open. [Requirements and evidence](requirements.md) · [Physical comparison](web-vs-native.md)
+The browser and native clients, production server, two central chat protocols, and six feature implementations are integrated. The V1 audit covers 34 available marks. Registration with persistent storage and group chat are the two proposed graded features, subject to team confirmation. Automated verification passed 121 tests and both native JavaScript bundle exports. The remaining graded evidence is the physical 10-second socket check, the exact all-phone rehearsal, the oral defense and publishing the approved revision. [V1 grading sheet](project-evaluation-v1.pdf) · [Detailed requirements matrix](requirements.md)
 
-## Mandatory and additional completion
+## Confirmed issues and fixes
 
-The core includes a LAN listener, concurrent users, bidirectional private chat, separate conversation logs, WebSocket and HTTP POST/SSE interoperability, reconnect catch-up, durable retries, duplicate suppression, stream isolation and authenticated live stats. Production and fixture tests are reported separately. LAN-IP health and live HTML passed from a clean Windows snapshot. The team still needs to time the three-phone rehearsal and attend the assessment. [Verification](verification.md) · [Demo](demo-guide.md)
-
-| Additional feature | Final implementation and evidence |
+| Issue | Verified cause and change |
 | --- | --- |
-| Accounts and persistent history | Real registration, login, logout, authorization and SQLite history. Production tests verified restart and the Chromium test restored history on another session. |
-| Multi-user groups | Browser and native can create groups and exchange messages. Production tests covered membership and group fanout, including offline delivery. |
-| Symmetric E2E encryption | Both clients use compatible authenticated secretbox payloads. Tests checked wrong and correct keys, Unicode interop, opaque stored ciphertext and group delivery. |
-| Web versus native | Both clients measure first-transmission-to-server-ACK RTT. A matched iPhone 13 run collected 20 samples per app. Safari averaged 23.9 ms and React Native in Expo Go averaged 45.8 ms. [Physical comparison](web-vs-native.md) |
-| UDP versus TCP | Controlled actual sockets returned 500/500 echoes per mode. A second two-process run exercised the burst script and exposed differing observed loss. |
-| Peer-to-peer | Browser WebRTC direct delivery, reload persistence and lost-peer-ACK fallback passed. Standalone TCP peers exchanged messages without a relay. Direct versus relayed paths were measured. |
+| The iPhone's online-user count took roughly 25 seconds to fall from two to one in three tests before this change. | The server sent a WebSocket control ping every 15 seconds and acted on a missing pong on the next tick. The worst case approached 30 seconds. It now runs that check every 3 seconds. A silent socket normally takes up to about 6 seconds to reach the next missed-pong check. Its real close callback removes it from the connection and presence maps. |
+| Stream counts and distinct online-user counts can differ. | A connection belongs to both an account and a session. One account can have several streams. The close callback removes the exact closed stream and removes the online account only when its last stream closes. Browser Settings polls every 2 seconds and native Performance about every 3 seconds after a response. The automation exercises both counts. |
+| A silent SSE connection has no WebSocket-style pong. | SSE keeps its independent 15-second comment and stalled-write check and closes on transport closure, error or blocked writes. A successful local write does not establish that the remote phone received it. Its silent-radio timeout depends on TCP and write progress. Use a WebSocket phone for the V1 airplane-mode stopwatch check. |
+| Browser and native text sends stripped leading and trailing whitespace. | Both clients used the trimmed text as the payload before queuing. They now use trimming only to reject blank messages. Text with Arabic, Unicode, quotes, braces, pipes, backslashes, literal `\n`/`\t`, actual line breaks and tabs survives queueing, transport and storage. The new regression failed before the fix. |
+| Prior submission materials described the V0 procedures or older evidence. | Updated the matrix, demo, defense, setup, wire contract, evidence and report. The three-page PDF now explains each wire protocol, the two proposed graded features and their limits, and the three primary metrics in a results table. V1 requires the README and PDF in the repository. |
 
-## Confirmed problems and fixes
+The server heartbeat is independent of the browser's 10-second handshake deadline. The existing browser authenticated probe, two-failure SSE fallback, verified WebSocket promotion, outbox, replay and deduplication continue to operate. Native voice capture, encrypted sends, history and WebRTC routing remain integrated. No schema change or test writes to the existing database were required by this pass. [Protocol contract](../client/API-CONTRACT.md)
 
-| Area | Problem found | Integrated correction |
-| --- | --- | --- |
-| Entry points | Root startup, setup and timing commands described the earlier versioned fixture while both clients called the production API. | Root startup serves the production UI and API. Root install supplies production dependencies. Root tests include both suites. Benchmarks default to real accounts on a disposable SQLite file. Fixture runs still have explicit entry points. |
-| Replay | Live frames and receipt changes could advance a reconnect cursor ahead of offline messages. | Keep catch-up progress independent of live arrival. Merge by UUID and retain the correct reconnect state across transport and account transitions. |
-| Send and receipt recovery | The native queue could send before durable local staging. Receipt transport could be mistaken for confirmed delivery. Lost peer ACK could block a server receipt after fallback. | Persist exact payloads before dispatch, retry ambiguous sends by same ID, consume authoritative receipt confirmations and merge direct/fallback copies. |
-| Server reliability | Conflicting payloads could reuse a prior message ID, payload validation was incomplete, and stream/startup cleanup was fragile. | Check idempotency by sender and stable content, validate bounded requests, acknowledge durable writes, clean up on closure, and test restart and failed database write recovery. |
-| Authentication and authorization | Browser stream credentials used URL queries and sessions previously stored reusable tokens. Stale tab state could conflict with the current account. | Same-origin HttpOnly cookies, browser account consistency checks, Bearer headers for native, token digests with migration, bounded auth work, session expiry, revocation, and per-conversation authorization. |
-| Native client | Group creation and endpoint encryption were absent, and native voice was playback-only. | Added group creation, matching secretbox, SecureStore credentials/secrets, microphone capture and live stats. |
-| Measurement | Existing headline results used fixture identities. The LAN echo tool could count late or duplicate replies and had ambiguous burst timing. | Measured production WS/POST/SSE, scaling, groups and encryption. Measured actual topology variants and defined unique echo deadlines, rate windows and percentile computation. |
-| Developer setup | A third contract stub and older draft PDF diverged from the production implementation. | Replaced the stub with a pinned production browser test. Replaced the older report with the integrated three-page design PDF and its editable source. |
+## Automated and physical evidence
 
-## Tests and measured outcomes
+| Verification | Result and boundary |
+| --- | --- |
+| `npm.cmd test` | **56 passed.** Server, accounts, persistence, networking fixture and variants. The full run saw the silent WebSocket close and metrics cleanup after **6,030 ms** on loopback. WS and SSE survivors exchanged messages. The second cleanup test exercised abrupt WS and SSE closure and the case of one account with multiple live streams. |
+| `npm.cmd test --prefix client/dev` with Chromium | **30 passed.** Includes production mixed-protocol delivery, exact text under concurrent sends, joining and idle clients, three-member offline group replay, persisted history, reconnect, fallback/promotion, voice and P2P. |
+| `npm.cmd run test:refresh --prefix client/dev` with `BROWSER_ENGINE=webkit` | **23 passed.** All WebKit-targeted tests, including iPhone and desktop profiles. |
+| `npm.cmd test --prefix mobile` | **12 passed.** Includes encrypted exact-text send, persistent outbox, voice capture/send/cancel races and silent-mode audio setup. |
+| Expo `export` on Android and iOS | **Both passed.** Metro produced Hermes JavaScript bundles. |
+| Root production startup | **Passed.** The root entry command served the app and health endpoint over loopback and laptop IPv4 with a temporary SQLite file. The server suite also verified HTTPS startup and retained history after restart. |
 
-- **52 combined tests passed** in the clean Windows snapshot on Node 26.13.0 and 24.22.1. The production database failure case deliberately triggers an error, verifies that no success ACK is returned, then retries.
-- **Production Chromium E2E passed** at phone viewport width. It covers mixed WS/SSE, reconnect and outbox, groups, receipts, encryption, simulated microphone, direct P2P, history and session isolation. A clean-snapshot run with valid comparison settings passed. An invocation with zero samples was rejected by the runner's 1–100 sample setting.
-- **2 native protocol and crypto tests passed**, including in the clean snapshot. Node substitutes for device storage and platform lifecycle interfaces. Expo Doctor passed 20/20, Expo fingerprint ran successfully, and Android and iOS Hermes bundle exports passed.
-- **8,160/8,160 expected production benchmark deliveries** across 16 workloads, peaking at 64 open client connections. At 64 clients, WS averaged 34.238 ms and 934.0 deliveries/s, while POST/SSE averaged 52.591 ms and 606.9 deliveries/s. Both delivered 1,920/1,920 in that workload.
-- **Raw socket observations** used 500 rounds per variant. TCP/UDP mean RTT was 0.0724/0.0532 ms, and direct/relayed TCP mean RTT was 0.0701/0.0900 ms. In the separately paced burst tool, the 500-message burst yielded 500 TCP and 459 UDP echoes by the deadline.
-- **Browser timing** observed 50/50 visible deliveries in each of WS relay, direct WebRTC and encrypted WS relay. This run included browser automation and rendering on one Windows host, and the relative relay/direct order varied across runs.
-- **Dependency review** reported zero known production vulnerabilities in root, server and native npm audits. Repository checks found no unmerged paths or tracked dependency directories, databases, private keys, or local environment files.
+**121 passing tests, zero skips or failures.** Node.js 26.13.0, Chromium 158.0.8127.108 and Playwright WebKit 27.2 on Windows. Automated phone profiles are browser test configurations. [Verification commands and evidence](verification.md)
 
-[Detailed test evidence and reproduction](verification.md) · [Raw production benchmark](benchmark-results.json) · [UDP/TCP and peer experiments](variants.md)
+The team reported physical success for registration and login, private bidirectional messaging, both protocols, automatic offline synchronization, persistent history, group messaging, symmetric encryption, web/native interoperability, cross-platform voice recording and playback, silent-mode iPhone playback, the new native recording controls, direct P2P and relay fallback, and live server, throughput and protocol-switching statistics. In the reported iPhone 13 network recovery trial, SSE resumed immediately and WebSocket promotion followed about eight seconds later. These reports precede the new server heartbeat and text changes. [Verification record](verification.md)
 
-### Physical iPhone 13 comparison
+The existing benchmark evidence is retained. Across 16 Windows loopback workloads, 8,160/8,160 intended deliveries arrived by deadline, with up to 64 live clients. On the physical iPhone 13, Safari mean/p95 storage-ACK RTT was 23.9/28.0 ms and Expo Go was 45.8/52.2 ms, with 20 accepted unencrypted private WS samples per client. The PDF uses the benchmark's sender-to-recipient latency, recipient deliveries per second and success by deadline as the three primary metrics. Physical handset RTT uses the sender-to-storage-ACK boundary. No new benchmark was needed to fill the V1 criteria. [All workloads and measurements](verification.md) · [Handset comparison](web-vs-native.md) · [TCP/UDP and P2P experiments](variants.md)
 
-Both applications ran on the same handset against the same messaging server. Each used WebSocket for unencrypted private messages. RTT was measured on the sender from the first transmission attempt until receipt of the matching server acceptance ACK. The interval includes server processing and excludes the time a message spends queued before its first attempt. The p95 is the nearest-rank 95th percentile of the 20 samples per app.
+## Criterion-by-criterion V1 readiness
 
-| Client | Samples | Mean RTT (ms) | p95 RTT (ms) |
-| --- | ---: | ---: | ---: |
-| Safari web app | 20 | 23.9 | 28.0 |
-| React Native in Expo Go | 20 | 45.8 | 52.2 |
+Marks below are available marks. Evidence identifies what can be shown. The TA assesses the live outcomes.
 
-Safari's mean RTT was about 47.8% lower than Expo Go's in this run, using the native mean as the denominator. Native app functionality and live server statistics were also verified on the same handset. The comparison covers one handset, one server, and 20 samples per client. It characterizes the native app running inside Expo Go. A standalone release build and other devices or workloads would need their own measurements. [Measurement method and scope](web-vs-native.md)
+| Criterion | Marks | Evidence and remaining check |
+| --- | ---: | --- |
+| All phones connect and a closed app rejoins | 1 | Physical client connectivity reported. Verify every team phone in metrics at once and close/reopen one. |
+| Instant offline synchronization | 1 | Browser/native regression and team physical result. Rehearse B's airplane-mode return with server continuously up and no refresh. |
+| Live metrics | 1 | Counts and rates tested and physically observed. Show two reacting to join, cut and a quick burst without reload. |
+| Exact encapsulation | 1 | Fixed and automated in mixed browser transports and native encrypted send. Try V1's sample on the grading phones. |
+| No message loss | 1 | Automated online and offline delivery. Use numbered sends to show no gaps in both exact scenarios. |
+| No message duplication | 1 | Automated idempotency and replay once. Check both numbered scenarios for repeats. |
+| Simultaneous connections | 1 | Automated idle and joining client, concurrent exact sends, and 64-client measurement. Rehearse the quiet phone and fourth device with the approximate 1-second delivery target. |
+| Bidirectional exchange | 1 | Physical private bidirectional chat reported. Run the circle, short reply exchange and excluded-phone check. |
+| Usable mobile UI and separate logs | 1 | Browser profiles and isolation regressions, physical use reported. Switch between two private conversations and show proper placement. |
+| WebSocket whole chat | 1 | Automated and physically exercised. Show send, receive and airplane-mode recovery. |
+| HTTP POST + SSE whole chat | 1 | Automated and physically exercised. Show independent selection and live and catch-up paths, or explain if the TA requests one live mode. |
+| Explain the protocol difference | 1 | Contract and defense guide ready. Explain upgrade and duplex frames, separate HTTP command and SSE stream, acknowledgements and framing. |
+| Closed socket and surviving traffic | 1 | Loopback close and stats cleanup in 6,030 ms. Time the WS airplane cut and show surviving traffic on actual grading hardware. |
+| Clean, modular, documented code | 1 | Responsibilities and symbol map documented. Team members need to locate and explain requested code within about 30 seconds. |
+| Account feature 1 · register/login, bad password and storage | 1 | Physical registration/login reported. Rehearse wrong password and explain salt/hash fields with disposable evidence. |
+| Account feature 2 · full history on second device | 1 | Independent browser session and persisted history tests. Demonstrate the same account on a second physical client. |
+| Account feature 3 · accepted history survives restart | 1 | Production restart tests pass. Restart the actual grading command using the same DB file and reopen history. |
+| Group feature 1 · create with at least three members and fan out | 1 | Physical groups reported and three-member test passed. Show creation and all live members receiving one send. |
+| Group feature 2 · offline member catches up once | 1 | Both Chromium and WebKit pass the exact three-member replay case. Repeat on the grading devices. |
+| Group feature 3 · private histories stay separate | 1 | Automated across WS and SSE. Open one-to-one histories after the group send. |
+| PDF · WebSocket format and rules | 1 | Page 1 defines message types, fields, auth, ACK and behavior. |
+| PDF · HTTP POST + SSE format and rules | 1 | Page 1 defines endpoints, HTTP replies and SSE data record framing. |
+| PDF · differences | 1 | Page 1 compares duplex framing with the separate request and event paths. |
+| PDF · accounts and persistent storage | 1.5 | Page 2 covers purpose, design and limits, worth 0.5 each. |
+| PDF · groups | 1.5 | Page 2 covers purpose, design and limits, worth 0.5 each. |
+| PDF · delivery latency | 1 | Page 3 gives method, units, workload, comparison table and explanation. |
+| PDF · throughput | 1 | Page 3 gives deliveries/second, workload, table and interpretation. |
+| PDF · delivery success | 1 | Page 3 gives the four-second deadline, numerator/denominator, table and observed scope. |
+| PDF format | 1 | Three pages, single-spaced, 11–12 pt and PDF. Each rule is worth 0.25. Rendered and inspected all pages. |
+| Soft copies | 0.5 | README and PDF exist, each worth 0.25. Verify both on the submitted revision. |
+| PDF headings and bullet structure | 0.5 | Three headed sections, bullet narrative and a comparison table. |
+| Repository layout | 1.5 | Separate server, browser, native, tests, tools and docs. Use the final branch link. |
+| README overview and runnable instructions | 1.5 | Root setup and LAN defaults documented. Verify on the grading machine. |
+| **Total available** | **34** | **14 technical, 6 selected features, 9 PDF and performance, 5 presentation and repository.** |
 
-## Deployment, limitations and submission
+[V1 pass steps, implementation files and physical evidence by submark](requirements.md) · [Five-minute sequence](demo-guide.md) · [Oral defense and code navigation](study-guide.md)
 
-| Priority | Outstanding item | Required evidence or action |
-| --- | --- | --- |
-| High | Physical demo verification | Run all three phones on the demo LAN, show mixed protocols, disconnect and reconnect, and test server restart. |
-| High | Private assessment logistics | Confirm assigned TA, the three-person approval recorded by the team, roster, formation receipt and the appointment. Rehearse under five minutes, bring all members and print the report. |
-| Medium | Device trust and audio | Check certificate trust, microphone permissions and codec playback on each required phone. Test physical WebRTC with the intended AP configuration. |
-| Medium | Physical LAN performance | Repeat the controlled procedure on the scheduled demo Wi-Fi. Use two team computers for the raw-socket LAN experiment if available. |
-| Low | Scope of the LAN implementation | Groups fix members at creation. Full history is returned in one response. WebRTC phone-to-phone mode is browser-only and direct messages stay in local endpoint history. Native cold-start session validation requires server reachability. |
+## Remaining grading risks and final physical checks
 
-Review the GitHub submission link and final diff before assessment. The report is three A4 pages, bullet structured, single-spaced and uses 11–12 pt text. The markdown source is editable. The handout also requires a physical copy and each student's oral defense. [Design PDF](design-report.pdf) · [Editable source](design-report.md) · [Study guide](study-guide.md) · [GitHub workflow](workflow.md)
+1. **Time the WS airplane-mode cut on the final laptop and hotspot.** Have three phone accounts connected and note the observer laptop's additional stream if applicable. Keep the laptop Settings open. Put one WS phone in airplane mode three times. Time the drop by one for active connections and, for a distinct account with no other session, online users. Keep the other two phones chatting. Target about 10 seconds in the displayed counts. Check a graceful SSE tab close separately and record silent SSE timing if tested.
+2. **Rehearse the exact online/offline numbers and text.** On both selected protocols, exchange the V1 Arabic and punctuation sample in both directions. Include real tabs and line breaks, literal `\n` and `\t`, and several rapid sends. Verify unique numbered online deliveries. Put B in airplane mode while the server stays up, send two or three numbered messages, then restore B without touching the app. Count each message and note reconnect status, delivery time and any promotion.
+3. **Confirm all-phone concurrency and isolation.** With one phone idle, carry on the conversation between the others and connect a fourth client. Follow with paired simultaneous sends and a full circle. Verify an excluded phone and a second private conversation receive none of the wrong messages.
+4. **Rehearse the proposed extras.** Register and sign in, show wrong-password rejection, open the same account on another device, restart the same persistent SQLite file and confirm an accepted message remains. Create a three-member group, send to all, then go offline with one member and repeat. Check one copy per missed message and no group entries in private logs.
+5. **Time the whole script within five minutes.** Confirm the grading laptop's LAN address or QR, tested hotspot, Expo Go session, auto-lock settings, prepared demo accounts, trusted HTTPS if used, TA appointment and team attendance. Rehearse each member's one-minute defense with exact code navigation. Record the network, times, versions and observations. [Demo and evidence plan](demo-guide.md)
 
-AI assisted final integration review, implementation changes, automated tests, measurement tooling and documentation. The iPhone 13 measurements are team-reported. Each team member should validate their assigned work and rehearse tracing it through the integrated system.
+The four unselected options remain available. The encryption implementation stores opaque ciphertext and nonce, and keys are shared out of band. V1's specific application-log demonstration would need separate evidence. The raw UDP/TCP tools compare echo and burst traffic. The full chat service uses TCP, so the UDP chat, UDP drop-recovery and full feature checks cannot be claimed. Physical direct P2P and relay fallback were team-reported. If selected later, capture phone-to-phone proof that the relay carried signaling and the direct message bypassed it. Expo Go supplies the observed native comparison environment. A release build or additional Wi-Fi benchmark represents an optional measurement under the proposed feature selection. [Optional feature audit](requirements.md)
 
-## Branch and review handoff
+## Files updated and publication audit
 
-The integration and physical-device evidence are on `final-integration`. `132b48c` is the baseline for the original integration inventory below. `origin` targets the existing team GitHub repository.
+| Files | Reason |
+| --- | --- |
+| `server/src/server.js`, `server/test/heartbeat.test.js` | Independent WS/SSE timers and regression coverage for silent cleanup, stats and surviving communication. |
+| `client/js/messaging.js`, `mobile/src/connection.js` | Preserve exact nonblank text when queuing. |
+| `client/dev/refresh.test.cjs`, `mobile/test/connection.test.mjs` | Exact text and concurrency, complete offline group replay and native encrypted text coverage. |
+| `README.md`, `server/README.md`, `client/README.md`, `mobile/README.md`, `client/API-CONTRACT.md` | LAN startup, wire/liveness behavior, live statistics, HTTPS trust and device retest boundaries. |
+| `docs/requirements.md`, `docs/demo-guide.md`, `docs/study-guide.md`, `docs/workflow.md` | Criterion-by-criterion V1 procedures, five-minute rehearsal, A/B/C defense navigation and submission logistics. |
+| `docs/design-report.md`, `docs/design-report.pdf`, `docs/project-evaluation-v1.pdf` | Editable report, verified three-page PDF and unchanged official handout. |
+| `docs/verification.md`, `docs/final-report.md` | Current evidence, limitations and submission readiness. |
 
-**Suggested pull request title**
+The remote `final-integration` branch was verified at `027d911` and default `main` at `132b48c`, with six commits on the integration side and zero unique to `main`. The previously pushed branch is a descendant of `main` and can fast-forward from that verified state. This pass remains local for review. Share the approved exact branch or commit link with the TA after publication. [Integration branch](https://github.com/OmxrrEhab/Networks-Messaging-Project/tree/final-integration)
 
-Integrate and verify the CSEN 503 LAN chat system
+Git reachable history includes 20 non-merge commits under G3MY, 10 under Omar Ehab, 5 under Ahmed Elbassouni and 4 under OmxrrEhab. All six existing commits ahead of `main` are attributed to Omar Ehab. The five-commit author has substantive account, session, database and test contributions. The spread and multiple author strings create a potential individual grading risk under V1. Match the names and GitHub identities to the approved roster and review each member's actual work. Git author strings alone cannot establish equivalence or effort. The audit found no tracked `.env`, SQLite/database files, private TLS keys, installed dependency trees or build output, including the inspected reachable filenames. The folder structure and required README/PDF are present. [Team workflow](workflow.md)
 
-**Suggested pull request description**
+## Submission checklist and next steps
 
-- Use the production LAN server from root and complete browser/native transport and account integration.
-- Fix reconnect and duplicate handling, session auth, delivery confirmation, and peer fallback. Add native group creation, E2E encryption, voice capture, and monitoring.
-- Compare WebSocket and POST/SSE on the real service, and document the UDP/TCP, direct/relay, and encryption results.
-- Include automated server, browser and native test evidence, Expo Doctor and Android/iOS bundle exports, and the matched physical iPhone 13 RTT results. The three-phone demo rehearsal remains open.
-- Include the requirement matrix, measured observations, three-page design report, demo plan and oral-defense guide.
+- [ ] Agree on registration/persistence and group messaging as the two graded features.
+- [ ] Confirm the approved three-person roster, formation receipts, assigned TA, scheduled slot and attendance.
+- [ ] Run and log the V1 laptop and three-phone rehearsal, including the WS cleanup stopwatch results. Time the chosen demo sequence within five minutes.
+- [ ] Confirm each team member's genuine contribution links and practice code navigation and one-minute answers.
+- [ ] Review the working-tree diff and three-page PDF. Publish only after team approval and verify the exact submitted link opens both `README.md` and `docs/design-report.pdf`.
 
-## Original integration file inventory
-
-### Added (11)
-
-```text
-client/dev/browser.test.cjs
-client/js/localMessages.js
-docs/demo-guide.md
-docs/design-report.md
-docs/design-report.pdf
-docs/final-report.md
-mobile/src/crypto.js
-mobile/src/secrets.js
-mobile/test/connection.test.mjs
-server/test/integration.test.js
-tools/live-benchmark.js
-```
-
-### Modified (59)
-
-```text
-.env.example
-.gitignore
-README.md
-client/API-CONTRACT.md
-client/README.md
-client/dev/package-lock.json
-client/dev/package.json
-client/js/api.js
-client/js/app.js
-client/js/e2e.js
-client/js/messaging.js
-client/js/metrics.js
-client/js/p2p.js
-client/js/store.js
-client/js/transport/baseTransport.js
-client/js/transport/mockTransport.js
-client/js/transport/sseTransport.js
-client/js/transport/transport.js
-client/js/transport/wsTransport.js
-client/js/ui/chatListView.js
-client/js/ui/chatView.js
-client/js/ui/newChatView.js
-client/js/ui/settingsView.js
-client/js/voice.js
-docs/benchmark-results.json
-docs/report-accounts-database.md
-docs/requirements.md
-docs/study-guide.md
-docs/team-contract.md
-docs/variants.md
-docs/verification.md
-docs/web-vs-native.md
-mobile/App.js
-mobile/README.md
-mobile/app.json
-mobile/package-lock.json
-mobile/package.json
-mobile/src/api.js
-mobile/src/connection.js
-mobile/src/metrics.js
-mobile/src/screens/ChatScreen.js
-mobile/src/screens/ChatsScreen.js
-mobile/src/screens/LoginScreen.js
-mobile/src/screens/StatsScreen.js
-mobile/src/store.js
-mobile/src/voice.js
-package-lock.json
-package.json
-server/README.md
-server/bench/README.md
-server/bench/udp-tcp.js
-server/src/db.js
-server/src/server.js
-server/src/tls.js
-server/test/accounts.test.js
-server/test/db.test.js
-server/test/server.test.js
-test/fixtures.js
-tools/benchmark.js
-```
-
-### Removed (2)
-
-```text
-client/dev/contract-stub-server.js
-docs/design-report-draft.pdf
-```
+[Design report PDF](design-report.pdf) · [Editable source](design-report.md) · [Final demo](demo-guide.md) · [Defense guide](study-guide.md)

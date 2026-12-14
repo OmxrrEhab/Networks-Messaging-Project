@@ -8,6 +8,7 @@ From the repository root, with Node.js 24 or newer:
 
 ```powershell
 npm.cmd ci
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 npm.cmd start
 ```
 
@@ -60,5 +61,7 @@ Remove-Item Env:BROWSER_ENGINE
 The app starts SSE after two failed fresh WebSocket attempts. If both upgrades reach the 10-second deadline in visible Safari, allow about 21 seconds plus the time to open the SSE stream. **Online · HTTP POST + SSE (WebSocket retrying)** means the alternate stream is carrying messages. Keep the page open and see whether it returns to **Online · WebSocket** while the same conversation is open.
 
 Add `?transportDebug=1` to the URL before reproducing a slow connection. In Safari Web Inspector, the `[chat transport]` events show each attempt’s number, time to open and verify, and failure or cancellation reason. If the problem recurs, capture those events and the iOS version and note whether the page uses HTTP or HTTPS.
+
+To rehearse the V1 cleanup check, keep an observing account's Settings open and let two other phones exchange numbered messages. Put one authenticated WebSocket phone in airplane mode and continue exchanging messages between the two online participants. Watch **Open connections** and **Online users** on the observing device. With distinct accounts and one connection on the disconnected phone, both counts should decrease by one. The server's WebSocket check runs every three seconds, and Settings polls every two seconds. Repeat with a graceful SSE tab close. A silent SSE radio interruption relies on TCP close or stalled-write detection and can take longer.
 
 The browser mock is available through `/?mock=1` or by serving the client folder independently with a static development server. It uses named sample accounts such as `ali` and `sara`, each with password `1234`. Playwright starts the main server and exercises its actual SQLite and network paths.

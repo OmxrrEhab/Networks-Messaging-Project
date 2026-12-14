@@ -447,6 +447,121 @@ async function expectServerConnections(page, wsCount, sseCount = 0) {
   }, { wsCount, sseCount }, { polling: 100, timeout: 5_000 });
 }
 
+test(engine + ' preserves exact text during simultaneous mixed-protocol sends and isolates private chats',
+  { timeout: 30_000 }, async (t) => {
+    const [alice, bob, idle, late] = await Promise.all([
+      register('wirealice', 'Wire Alice'), register('wirebob', 'Wire Bob'),
+      register('wireidle', 'Wire Idle'), register('wirelate', 'Wire Late'),
+    ]);
+    const [conversation] = await Promise.all([
+      privateChat(alice, bob), privateChat(alice, idle), privateChat(alice, late),
+    ]);
+    const [{ page: a }, { page: b }, { page: i }, { page: l }] = await Promise.all([
+      newClient(t, 'iPhone'), newClient(t, 'iPhone'), newClient(t, 'iPhone'), newClient(t, 'iPhone'),
+    ]);
+    await Promise.all([
+      signIn(a, alice.user.username), signIn(b, bob.user.username), signIn(i, idle.user.username),
+    ]);
+    await selectSse(b);
+    await Promise.all([
+      openChat(a, bob.user.displayName), openChat(b, alice.user.displayName), openChat(i, alice.user.displayName),
+    ]);
+    await expectServerConnections(a, 2, 1);
+
+    const wsTexts = [
+      "\t مرحبًا بالعالم 👋 'single' \"double\" {braces} | C:\\chat \\n \\t\nSecond line\twith a tab\n ",
+      'WebSocket burst 1', 'WebSocket burst 2', 'WebSocket burst 3',
+    ];
+    const sseTexts = [
+      "\n 日本語 café 'single' \"double\" {braces} | C:\\chat \\n \\t\nAnother line\twith a tab\t",
+      'POST/SSE burst 1', 'POST/SSE burst 2', 'POST/SSE burst 3',
+    ];
+    const burst = async (page, messages) => {
+      for (const message of messages) await clickSend(page, message);
+    };
+    await Promise.all([clickSend(a, wsTexts[0]), clickSend(b, sseTexts[0])]);
+    await Promise.all([
+      burst(a, wsTexts.slice(1)), burst(b, sseTexts.slice(1)), signIn(l, late.user.username),
+    ]);
+    await expectServerConnections(a, 3, 1);
+    await Promise.all([bubble(b, wsTexts.at(-1)).waitFor(), bubble(a, sseTexts.at(-1)).waitFor()]);
+    // Playwright text matchers normalize whitespace. Read the DOM's strings directly.
+    assert.deepEqual(await b.locator('.bubble-row.theirs .text').allTextContents(), wsTexts);
+    assert.deepEqual(await a.locator('.bubble-row.theirs .text').allTextContents(), sseTexts);
+
+    const history = await request('conversations/' + conversation.id + '/messages', { token: alice.token });
+    const textsFrom = (account) => history.filter(({ senderId }) => senderId === account.user.id).map(({ text }) => text);
+    assert.deepEqual(textsFrom(alice), wsTexts);
+    assert.deepEqual(textsFrom(bob), sseTexts);
+    assert.equal(new Set(history.map(({ messageId }) => messageId)).size, wsTexts.length + sseTexts.length);
+    assert.equal(await i.locator('.bubble-row').count(), 0, 'An idle client sees only its own private chat');
+    await openChat(l, alice.user.displayName);
+    assert.equal(await l.locator('.bubble-row').count(), 0, 'A newly connected client sees only its own private chat');
+    await request('conversations/' + conversation.id + '/messages', { token: late.token, status: 403 });
+
+    await clickSend(l, 'New client can send in its own chat');
+    await a.getByRole('button', { name: 'Back to chats' }).click();
+    await openChat(a, late.user.displayName);
+    await bubble(a, 'New client can send in its own chat').waitFor();
+    assert.deepEqual(await a.locator('.bubble-row .text').allTextContents(), ['New client can send in its own chat']);
+  });
+
+test(engine + ' replays all three-member group messages once without leaking into private history',
+  { timeout: 30_000 }, async (t) => {
+    const [alice, bob, charlie] = await Promise.all([
+      register('groupreplayalice', 'Replay Alice'), register('groupreplaybob', 'Replay Bob'),
+      register('groupreplaycharlie', 'Replay Charlie'),
+    ]);
+    const groupName = 'Offline group replay';
+    const [group, privateConversation] = await Promise.all([
+      request('groups', {
+        body: { name: groupName, memberIds: [bob.user.id, charlie.user.id] }, token: alice.token, status: 201,
+      }),
+      privateChat(alice, bob),
+    ]);
+    const [{ page: a }, { page: b }, { page: c }] = await Promise.all([
+      newClient(t, 'iPhone'), newClient(t, 'iPhone'), newClient(t, 'iPhone'),
+    ]);
+    await instrumentWebSockets(c);
+    await Promise.all([signIn(a, alice.user.username), signIn(b, bob.user.username), signIn(c, charlie.user.username)]);
+    await selectSse(b);
+    await Promise.all([openChat(a, groupName), openChat(b, groupName), openChat(c, groupName)]);
+    const groupTexts = ['Group message 1', 'Group message 2', 'Group message 3', 'Group message 4'];
+    await clickSend(a, groupTexts[0]);
+    await Promise.all([bubble(b, groupTexts[0]).waitFor(), bubble(c, groupTexts[0]).waitFor()]);
+    await setNetwork(c, false);
+    await c.locator('.status-bar[data-status="offline"]').waitFor();
+    await expectServerConnections(a, 1, 1);
+
+    await clickSend(a, groupTexts[1]);
+    await bubble(b, groupTexts[1]).waitFor();
+    await clickSend(b, groupTexts[2]);
+    await bubble(a, groupTexts[2]).waitFor();
+    await b.getByRole('button', { name: 'Back to chats' }).click();
+    await openChat(b, alice.user.displayName);
+    await clickSend(b, 'Only in this private conversation');
+    await clickSend(a, groupTexts[3]);
+    assert.deepEqual(await c.locator('.bubble-row .text').allTextContents(), [groupTexts[0]]);
+
+    await setNetwork(c, true);
+    await online(c, 'ws');
+    await bubble(c, groupTexts[3]).waitFor();
+    assert.deepEqual(await c.locator('.bubble-row .text').allTextContents(), groupTexts, 'The same chat catches up without refreshing');
+    assert.deepEqual(await b.locator('.bubble-row .text').allTextContents(), ['Only in this private conversation']);
+    await b.getByRole('button', { name: 'Back to chats' }).click();
+    await openChat(b, groupName);
+    await bubble(b, groupTexts[3]).waitFor();
+    assert.deepEqual(await b.locator('.bubble-row .text').allTextContents(), groupTexts);
+    assert.deepEqual(await a.locator('.bubble-row .text').allTextContents(), groupTexts);
+
+    const [persistedGroup, persistedPrivate] = await Promise.all([
+      request('conversations/' + group.id + '/messages', { token: charlie.token }),
+      request('conversations/' + privateConversation.id + '/messages', { token: alice.token }),
+    ]);
+    assert.deepEqual(persistedGroup.map(({ text }) => text), groupTexts);
+    assert.deepEqual(persistedPrivate.map(({ text }) => text), ['Only in this private conversation']);
+  });
+
 for (const view of ['conversation', 'list']) {
   test(`${engine} WebSocket recovery on Wi-Fi return keeps the ${view} open`, { timeout: 25_000 }, async (t) => {
     const { page, owner, partner, conversation } = await recoveryClient(t, view);

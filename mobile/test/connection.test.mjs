@@ -155,12 +155,13 @@ test('native adapter interoperates with the real server and recovers a persisted
   await saveSecret(chat.id, 'demo shared key!');
   await startConnection();
   await until(() => state.connection === 'online', 'WebSocket bearer authenticated');
-  await sendText(chat.id, 'Encrypter message 🔐');
+  const exactText = "\t Encrypted message 🔐 مرحبًا 'single' \"double\" {} | \\n \\t\nA second line\t ";
+  await sendText(chat.id, exactText);
   await until(() => messagesOf(chat.id).some((m) => m.status === 'sent'), 'first ACK reaches native adapter');
   const [stored] = await request(historyPath, bob.token);
   assert.equal(stored.encrypted, true);
-  assert.equal(stored.text.includes('Encrypter message'), false);
-  assert.equal(open(stored, conversationKey(chat.id, await loadSecret(chat.id))).text, 'Encrypter message 🔐');
+  assert.equal(stored.text.includes('Encrypted message'), false);
+  assert.equal(open(stored, conversationKey(chat.id, await loadSecret(chat.id))).text, exactText);
   assert.match(toCsv(), /native-ws,group,true,/);
 
   discardAck = true;

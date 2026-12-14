@@ -259,9 +259,8 @@ async function refreshConversations(session) {
   }
 }
 
-export async function sendText(conversationId, raw) {
-  const text = raw.trim();
-  if (!text) return;
+export async function sendText(conversationId, text) {
+  if (!text.trim()) return;
   if (text.length > MAX_TEXT) throw new Error('Message is too long.');
   await enqueue(conversationId, text, {}, MAX_TEXT);
 }

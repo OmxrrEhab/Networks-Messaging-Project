@@ -269,9 +269,8 @@ function acceptServerMessage(msg, fromOthers) {
 
 /* ---------------- sending ---------------- */
 
-export function sendText(conversationId, rawText) {
-  const text = rawText.trim();
-  return Boolean(text && submit(conversationId, text, { kind: 'text' }));
+export function sendText(conversationId, text) {
+  return Boolean(text.trim() && submit(conversationId, text, { kind: 'text' }));
 }
 
 /**
